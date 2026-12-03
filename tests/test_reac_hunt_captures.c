@@ -47,6 +47,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include "reac_desk_defer.h"
 #include "reac_facts_pw.h"   /* the protocol's numbers, from their one declaration */
 
 static int fails;
@@ -209,9 +210,8 @@ int main(void)
 	 * BOX rather than the verdict going quiet. */
 
 	/* (b) A DESK MASTERS — the M-200 holding the wire at the 40-channel downstream while
-	 * our slave sits on the segment. The rival is a DESK by geometry alone; what `auto`
-	 * then DOES with a desk is the courtship ruling's (option C: tap), and the detection
-	 * below is what that ruling stands on. */
+	 * our slave sits on the segment. The rival is a DESK by geometry alone, and the
+	 * detection below is what `auto`'s join stands on. */
 	if (replay(desk, -1, &r) != 0) {
 		fprintf(stderr, "skipping: %s missing\n", desk);
 		return 77;
@@ -222,6 +222,16 @@ int main(void)
 	CHK(r.h.arb.rival == REAC_RIVAL_DESK);
 	CHK(r.h.arb.rival_channels == REAC_MAX_CHANNELS);
 	CHK(memcmp(r.h.arb.mac, M200, 6) == 0);
+	/* AND `auto` JOINS IT (operator ruling 2026-12-03, arbitration §2): a desk mastering
+	 * an unpinned wire is joined as a box, so audio flows both ways with no pin. `tap`
+	 * stays the explicit listen-only role; a segment PINNED master still defers rather
+	 * than fight a desk; a slave or a box never defers. One predicate answers the serve,
+	 * the journal and the yield (src/reac_desk_defer.h). */
+	CHK(!reac_segment_defers_as_tap(REAC_ROLE_INTENT_AUTO, &r.h));
+	CHK(reac_segment_defers_as_tap(REAC_ROLE_INTENT_MASTER, &r.h));
+	CHK(!reac_segment_defers_as_tap(REAC_ROLE_INTENT_SLAVE, &r.h));
+	CHK(!reac_segment_defers_as_tap(REAC_ROLE_INTENT_BOX, &r.h));
+	CHK(!reac_segment_defers_as_tap(REAC_ROLE_INTENT_AUTO, NULL));
 
 	/* THE ONE THAT MUST NOT BE A MASTER — "s1608 misheard as master", 2026-09-10: 3000
 	 * frames of pure broadcast FILLER and not one control frame. A master's downstream
