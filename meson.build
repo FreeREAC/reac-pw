@@ -190,6 +190,7 @@ reac_pw_src = [
   'src/reac_sink_node.c',
   'src/reac_knock_credit.c',
   'src/reac_box_row.c',
+  'src/reac_box_inst.c',
   'src/reac_lat.c',
   'src/reac_gain.c',
   'src/reac_qdisc.c',
@@ -288,6 +289,7 @@ rt_plane_objs_common = [
   'src/reac_qdisc.c', 'src/reac_link_alias.c', 'src/reac_served_mark.c',
   'src/reac_link_budget.c', 'src/reac_declared_vlan.c', 'src/reac_segconf.c',
   'src/reac_roster.c', 'src/reac_roster_node.c', 'src/reac_launch_report.c', 'src/reac_phc.c',
+  'src/reac_box_inst.c',
 ]
 # Sanitized only on request (-Dsanitize_tests=true): the default build, and the package %check,
 # have no libasan/libubsan. The assertions on counters and samples hold either way.
@@ -886,6 +888,14 @@ test('reac_box_0832_enrols',
   is_parallel : false,
   args : [reac_pw_exe, fake_box_path],
   timeout : 240)
+
+# --- whole-binary test: the node pair is named after the BOX (trunk spec §11) -------
+test('box_names_its_nodes',
+  find_program('tests/box-names-its-nodes.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [reac_pw_exe, fake_box_path],
+  timeout : 300)
 
 # --- whole-binary: a box with no outputs has no sink, and its door is reac-capture -----
 # msi 2026-10-08: an S-4000S-4000 (40 in / 0 out) stood beside a stereo Audio/Sink named
@@ -1599,6 +1609,16 @@ box_row_test = executable('test_reac_box_row',
   include_directories : src_inc,
   dependencies : [libreac_dep])
 test('reac_box_row', box_row_test)
+
+# --- unit test: the node pair is named after the BOX (trunk-VLAN spec §11) --------
+# The golden is the contract the console's own copy reads (openmixer
+# packages/core/src/reac-box-node-suffix.test.ts): one rendering for a registry name and
+# for the key, and the registry name only from a version-3 file.
+box_inst_test = executable('test_reac_box_inst',
+  ['tests/test_reac_box_inst.c', 'src/reac_box_inst.c'],
+  include_directories : src_inc,
+  dependencies : [spa_dep])
+test('reac_box_inst', box_inst_test)
 
 # --- unit test: a box no row names asks for its identity and publishes it ------
 # 2026-10-06: the S-4000S-4000 (40 in / 0 out) has only a reac-capture, and only

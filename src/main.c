@@ -62,6 +62,7 @@
 #include "reac_source_node.h"
 #include "reac_sink_node.h"
 #include "reac_box_row.h"      /* a box with no declared outputs has no reac-playback */
+#include "reac_box_inst.h"     /* the node pair is named after the BOX (trunk spec §11) */
 #include <reac/transport/reac_slave.h>
 #include <reac/transport/reac_tap.h>       /* the PASSIVE role: serve what is heard, send nothing */
 #include "reac_role_cfg.h"   /* the reac.cfg.role vocabulary + refusal codes */
@@ -750,6 +751,14 @@ struct autodetect_ctx {
 	uint64_t                tx_seen;    /* the pacer's tx_frames at the last step */
 	enum reac_link_owner    owner;      /* the kernel's answer: is `ifname` the host's (#46) */
 	uint64_t                owner_read_ns;
+	/* THE BOX NAMES ITS NODE PAIR (trunk-VLAN spec §11). `explicit_name` is the
+	 * operator's own --name / REAC_NAME, which wins; NULL means the box decides.
+	 * `named_mac` is the box the suffix in `inst_buf` was computed for — 0 until a
+	 * box is recognised and again once it leaves, so the registry is read once per
+	 * recognition and a rename there is taken at the box's next arrival. */
+	const char             *explicit_name;
+	uint64_t                named_mac;
+	char                    inst_buf[REAC_BOX_INST_MAX];
 };
 
 /* Other segments served over the same physical port — a bounce takes them all down with
@@ -918,6 +927,42 @@ static const char *pair_cost(const struct reac_node_pair_verdict *v)
 	return "A segment without both its nodes has no patches at all.";
 }
 
+/* NAME THE PAIR AFTER THE BOX at `mac48` (trunk-VLAN spec §11): its registry name,
+ * else its key — never the interface, the VLAN id or the discovery order. When the
+ * suffix differs from the one the nodes carry, both nodes are torn down here and the
+ * caller's ensure() builds them under the new name. Returns 1 when it renamed. */
+static int autodetect_name_the_box(struct autodetect_ctx *c, uint64_t mac48)
+{
+	if (c->explicit_name || mac48 == 0 || mac48 == c->named_mac)
+		return 0;
+	c->named_mac = mac48;
+	char path[512];
+	const char *reg = reac_box_inst_registry_path(path, sizeof path) == 0 ? path : NULL;
+	char inst[REAC_BOX_INST_MAX];
+	int from = reac_box_inst(inst, sizeof inst, mac48, reg);
+	if (from < 0)
+		return 0;                     /* no key, nothing to name it by: keep the name */
+	if (c->scfg.inst && strcmp(c->scfg.inst, inst) == 0)
+		return 0;
+	if (*c->src) {
+		reac_source_node_destroy(*c->src);
+		*c->src = NULL;
+	}
+	reac_sink_node_unpublish(c->sink);
+	snprintf(c->inst_buf, sizeof c->inst_buf, "%s", inst);
+	c->scfg.inst = c->inst_buf;
+	if (reac_sink_node_set_inst(c->sink, c->inst_buf) != 0)
+		fprintf(stderr, "reac-pw: %scould not give reac-playback the box's name '%s'\n",
+		        c->tag, c->inst_buf);
+	fprintf(stderr, "reac-pw: %sthe box names its nodes: reac-capture.%s / "
+	        "reac-playback.%s (from %s)\n", c->tag, c->inst_buf, c->inst_buf,
+	        from == 1 ? "the stagebox registry" : "its key");
+	c->restamp = 1;
+	c->announced = NULL;
+	reac_node_recover_init(&c->recover);
+	return 1;
+}
+
 static void on_autodetect_timer(void *data, uint64_t expirations)
 {
 	(void)expirations;
@@ -951,9 +996,14 @@ static void on_autodetect_timer(void *data, uint64_t expirations)
 			c->announced = NULL;
 			c->restamp = 1;
 			reac_node_recover_init(&c->recover);
+			c->named_mac = 0;    /* the next box is named afresh */
 		}
 		return;                      /* nothing recognized yet */
 	}
+	/* A DIFFERENT BOX OF THE SAME MODEL is a different box: the model pointer cannot
+	 * see that swap, the MAC can, and the pair follows the box. */
+	if (autodetect_name_the_box(c, reac_pacer_box_mac48(reac_sink_node_pacer(c->sink))))
+		c->last = NULL;
 	if (bm == c->last) {
 		/* SAME MODEL AS LAST POLL — so the only question left is whether the node we
 		 * SAID we built is really there. Announcing a resize and never checking is
@@ -1102,6 +1152,9 @@ struct listener_cfg {
 	const struct reac_mixer_profile *mixer;
 	char name_buf[64];    /* same reasoning as tx_if_buf */
 	const char *inst_name;              /* NULL = bare node names */
+	/* inst_name came from the OPERATOR (--name, REAC_NAME) rather than from the
+	 * interface: an explicit name outranks the box's own (trunk spec §11). */
+	int name_explicit;
 	uint8_t src_mac[6];
 	int src_mac_set;
 	int box_channels;                   /* SLAVE role: our own input width */
@@ -1354,6 +1407,7 @@ static void listener_cfg_from_conf(struct listener_cfg *c, const char *iface, in
 	if (reac_conf_lookup("REAC_NAME", iface, NULL, v, sizeof v) != REAC_CONF_NONE) {
 		snprintf(c->name_buf, sizeof c->name_buf, "%.63s", v);
 		c->inst_name = c->name_buf;
+		c->name_explicit = 1;
 	} else if (!is_first) {
 		snprintf(c->name_buf, sizeof c->name_buf, "%s", iface);
 		c->inst_name = c->name_buf;
@@ -1978,6 +2032,9 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 	L->src_cfg = (struct reac_source_node_cfg){
 		.loop = loop, .ring = &L->ring, .rx = &L->rx, .sample_rate = L->rx.sample_rate,
 		.inst = c->inst_name,
+		/* THE SEGMENT IS SAID, NOT INFERRED FROM THE SUFFIX: a box renames the pair
+		 * after itself (§11) and reac.segment must stay this segment's. */
+		.segment = reac_segment_name(c->inst_name),
 		/* A DOOR IS NOT A MASTER. `master_role` stamps the create-time badge props of a
 		 * master that is about to probe, and a refused segment probes nothing — so the
 		 * door takes the slave shape, which is also what stamps reac.segment on this
@@ -2436,6 +2493,7 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 		L->adc.scfg = L->src_cfg;
 		L->adc.pin  = c->box_pin_spec;      /* reported once, if the wire disagrees */
 		L->adc.tag  = c->tag;
+		L->adc.explicit_name = c->name_explicit ? c->inst_name : NULL;
 		L->adc.ifname = L->cfg.tx_if;       /* the device the wake ladder may bounce */
 		/* #208: let the sink's badge timer keep the reac-capture node's link-state /
 		 * box-model / box-width in sync (it has no pacer handle of its own). Same source
@@ -6277,6 +6335,7 @@ int main(int argc, char **argv)
 		c->tap = role_tap;
 		c->mixer = mixer;
 		c->inst_name = inst_name;
+		c->name_explicit = (inst_name && *inst_name);
 		memcpy(c->src_mac, src_mac, 6);
 		c->src_mac_set = src_mac_set;
 		c->box_channels = box_channels;
@@ -6307,6 +6366,7 @@ int main(int argc, char **argv)
 				c->tap = role_tap;
 				c->mixer = mixer;
 				c->inst_name = inst_name;
+				c->name_explicit = (inst_name && *inst_name);
 				memcpy(c->src_mac, src_mac, 6);
 				c->src_mac_set = src_mac_set;
 				c->box_channels = box_channels;
