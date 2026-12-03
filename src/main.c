@@ -83,6 +83,7 @@
 #include <reac/transport/reac_ifscan.h>     /* which interfaces to sniff, which are segments */
 #include "reac_declared_vlan.h"   /* the VLAN segments the operator DECLARED: a trunk's list minted cold */
 #include "reac_segconf.h"         /* the ONE override file: per-segment role and ignore */
+#include "reac_desk_defer.h"         /* auto/pinned vs a foreign desk: TAP or not */
 #include "reac_roster.h"          /* every segment as one node's props (amendment §B) */
 #include "reac_roster_node.h"     /* ...and the port-less node that carries them */
 #include "reac_link_budget.h"     /* what a master costs its physical port, and whether it fits */
@@ -3398,16 +3399,7 @@ static int segment_tap_pin(const char *iface)
  * its pin the moment that desk is gone (#97). */
 static int segment_defers_as_tap(enum reac_role_intent intent, const struct reac_hunt *hunt)
 {
-	/* A BOX NEVER DEFERS (2026-09-17). The deferral exists so an AUTO segment does not
-	 * court a desk that already has boxes of its own; a segment pinned `role = box` is
-	 * the case where a desk on the wire is exactly who we are there for, and deferring
-	 * turned it into a silent tap the moment the mixer spoke — measured in
-	 * tests/box-declares-its-row.sh, where the roster read `tap` with a box pinned. A
-	 * slave is already exempt for the same reason and a box is the slave end. */
-	if (!hunt || intent == REAC_ROLE_INTENT_SLAVE || intent == REAC_ROLE_INTENT_TAP ||
-	    intent == REAC_ROLE_INTENT_BOX)
-		return 0;
-	return hunt->arb.state == REAC_SEGMENT_FOREIGN && hunt->arb.rival == REAC_RIVAL_DESK;
+	return reac_segment_defers_as_tap(intent, hunt);   /* src/reac_desk_defer.h */
 }
 
 static int sniffer_open_ex(struct hearing *h, const char *name, int announce)
