@@ -24,20 +24,21 @@ BuildRequires:  pkgconfig(libspa-0.2)
 # reac_etf_qdisc_stats_read the one counter read; the daemon's copies are gone.
 # >=1.11.0 SINCE 1.0.43: libreac's soname is libreac.so.7 (struct pcap_source grew), and the
 # master, hunt and rx bind to their peer (a second MAC's JOIN no longer re-courts an
-# established box); the tests assert that contract. There is no ceiling: libreac's soname moves with every release, so the soname dependency
-# rpm generates from the link ties this build to the libreac it was built against.
+# established box); the tests assert that contract. There is no ceiling.
 # >=1.12.0 SINCE 1.0.44: the pace-code member is pace_code (it was console_field), the width-keyed
 # reac_ctrl_build_config_announce is gone, and so are the REAC_ROLE_STATE_* aliases.
 # >=1.12.0 SINCE the hardware launch (reac-pw#98): the offload install and read, the pacer's
 # launch stamps, and the pacer socket's SO_PRIORITY that puts its frames on the launch queue.
-BuildRequires:  pkgconfig(libreac) >= 1.12.0
+# >=1.12.3 SINCE 1.0.45: libreac's soname is 1 for good (libreac.so.1, libreac-transport.so.1),
+# so the soname no longer says which release this build needs: the floors below do.
+BuildRequires:  pkgconfig(libreac) >= 1.12.3
 # libreac-transport (2026-09-11-reac-transport-library, 0.5.11): the
 # sockets, SCHED_FIFO pacer, RT threads, VLAN/topology scan, ring and segment lock that used
 # to be built here as src/*.c now come from this package; 0.5.10 and earlier never linked it.
-BuildRequires:  pkgconfig(libreac-transport) >= 1.12.0
+BuildRequires:  pkgconfig(libreac-transport) >= 1.12.3
 # fake_box, the stagebox emulator the whole-binary tests drive (tools/ci-suite.sh): first shipped in libreac-tests
-# 1.7.3; floored at 1.12.0 with the libraries above, the libreac this daemon is built against.
-BuildRequires:  libreac-tests >= 1.12.0
+# 1.7.3; floored at 1.12.3 with the libraries above, the libreac this daemon is built against.
+BuildRequires:  libreac-tests >= 1.12.3
 # systemd_user_post/_preun/_postun below, and %%{_userunitdir}/%%{_userpresetdir} in
 # %%files -- the RPM now packages its own USER unit (1.0.8, this changelog entry).
 BuildRequires:  systemd-rpm-macros
@@ -46,12 +47,11 @@ Requires:       pipewire
 Requires:       iproute
 # phc2sys, for reac-pw-phc2sys@.service: the hardware launch needs it, audio does not.
 Recommends:     linuxptp
-# THE SONAME TIES THE INSTALL TO ITS LIBRARY, and the floor says which behaviour is needed.
-# rpm generates libreac.so.<N>()(64bit) from the link, and libreac's soname moves with every
-# release, so this build runs against the libreac it was built against and no other: there is
-# no upper range to write down. The version floor is the first release whose behaviour is needed.
-Requires:       libreac >= 1.12.0
-Requires:       libreac-transport >= 1.12.0
+# THE FLOOR TIES THE INSTALL TO ITS LIBRARY. rpm generates libreac.so.1()(64bit) from the link,
+# and libreac's soname is 1 for every release (owner ruling 2026-12-03), so it no longer says which
+# release is needed: these runtime floors do, at the libreac this daemon is built against. No ceiling.
+Requires:       libreac >= 1.12.3
+Requires:       libreac-transport >= 1.12.3
 %{?systemd_requires}
 
 %description
@@ -67,7 +67,7 @@ carries the virtual-stagebox JOIN/HOLD connection FSM so the node can present
 local inputs to a real Roland master. Built for a Fedora MiniPC running a
 PREEMPT_RT kernel + PipeWire.
 
-Links dynamically against the system libreac (>= 1.12.0), which carries the
+Links dynamically against the system libreac (>= 1.12.3), which carries the
 shared REAC byte-layout core AND, since 0.8.0, the whole CONTROL PLANE — the
 enrolment FSMs, the hunt, the grant and the frame builders behind
 <reac/reac_link.h>. This daemon is sockets, the pacer and PipeWire; it does not
@@ -105,7 +105,7 @@ Summary:        Facts headers of reac-pw for consumers (head-amp property prefix
 BuildArch:      noarch
 # FLOORS ONLY: reac_headamp_prop.h includes <reac/reac_headamp_tx.h> and reac_facts_pw.h the libreac
 # headers; the floor is the libreac the daemon itself is built against.
-Requires:       libreac-devel >= 1.12.0
+Requires:       libreac-devel >= 1.12.3
 Requires:       pkgconf-pkg-config
 
 %description devel
@@ -268,7 +268,7 @@ fi
 - The hardware launch where the NIC can take it, held for the daemon's life; the health line names what launches the frames (FreeREAC/reac-pw#102, FreeREAC/reac-pw#139).
 - reac-pw-phc2sys@.service, the hardware launch's clock (FreeREAC/reac-pw#139).
 - A bridge, veth or tun is not a REAC segment: a physical NIC or a VLAN on one (FreeREAC/reac-pw#101, FreeREAC/reac-pw#140).
-- Packaging: libreac is floored at 1.12.0, the release carrying the hardware launch.
+- Packaging: libreac is floored at 1.12.3, whose soname is 1 for good (libreac.so.1), at build and at run time.
 
 * Tue Nov 17 2026 Pau Aliagas <linuxnow@gmail.com> - 1.0.44-1
 - New reac-pw-devel package (Debian: reac-pw-dev) with the facts headers consumers pin (#108, #110).

@@ -110,7 +110,8 @@ m_dep        = cc.find_library('m', required : false)
 # a catalogue row) and the REAC_ROLE_STATE_* aliases are gone. An older header does not compile.
 # >=1.12.0 SINCE the hardware launch (reac-pw#98): reac_etf_qdisc_install_offload/_offloaded and
 # reac_pacer_launch_stamps_arm/reac_pacer_launch_stamps, and the pacer socket's SO_PRIORITY.
-libreac_dep = dependency('libreac', version : '>=1.12.0', required : true)
+# >=1.12.3 SINCE 1.0.45: libreac's soname is 1 for good, so the floor names the release.
+libreac_dep = dependency('libreac', version : '>=1.12.3', required : true)
 
 # libreac-transport (2026-09-11-reac-transport-library): the sockets,
 # SCHED_FIFO pacer, RT threads, VLAN/topology scan, ring and segment lock that used to be
@@ -134,7 +135,7 @@ libreac_dep = dependency('libreac', version : '>=1.12.0', required : true)
 # this build allocates one.
 # >=1.10.0 SINCE 1.0.42: reac_etf_qdisc_stats_read's dump walker stops at the bytes recv() returned
 # (an unpadded last message no longer walks the stale buffer); the health line reads through it.
-libreac_transport_dep = dependency('libreac-transport', version : '>=1.12.0', required : true)
+libreac_transport_dep = dependency('libreac-transport', version : '>=1.12.3', required : true)
 
 # A sibling libreac checkout's transport/src — dev-only, for the one spot that needs the
 # door's actual SOURCE rather than its installed header (bench_hotpath's #include trick).
@@ -148,7 +149,7 @@ libreac_transport_srcdir = get_option('libreac_transport_srcdir')
 #     old checkout reports its own old version. `meson subprojects update`, or
 #     just remove subprojects/libreac and reconfigure.
 # The RPM (--wrap-mode=nofallback) has no fallback to take, so its floor is the
-# spec's BuildRequires: pkgconfig(libreac) >= 1.12.0 — keep the two in step.
+# spec's BuildRequires: pkgconfig(libreac) >= 1.12.3 — keep the two in step.
 # (That line said 0.5.0 while the spec said 0.6.0: the reminder to keep them in
 # step was itself out of step, which is why the number now appears in a comment
 # that is checked against the spec whenever either moves.)
@@ -376,7 +377,7 @@ import('pkgconfig').generate(
   description : 'reac-pw facts headers (head-amp property prefix and the protocol numbers)',
   version : meson.project_version(),
   subdirs : 'reac-pw',
-  requires : 'libreac >= 1.12.0',
+  requires : 'libreac >= 1.12.3',
   install_dir : get_option('datadir') / 'pkgconfig')
 
 # --- the devel package ships the headers a consumer pins (reac-pw#108) ------
