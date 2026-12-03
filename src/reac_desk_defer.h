@@ -18,10 +18,15 @@
 static inline int reac_segment_defers_as_tap(enum reac_role_intent intent,
                                              const struct reac_hunt *hunt)
 {
-	/* A BOX NEVER DEFERS (2026-09-17), and neither does a slave or a tap: a desk on the
-	 * wire is who a box or a recorder is there for, and a tap already is one. */
-	if (!hunt || intent == REAC_ROLE_INTENT_SLAVE || intent == REAC_ROLE_INTENT_TAP ||
-	    intent == REAC_ROLE_INTENT_BOX)
+	/* ONLY A PINNED MASTER DEFERS. `auto` JOINS a foreign desk as a box (operator
+	 * ruling 2026-12-03, arbitration §2): audio both ways, no pin. The 2026-09-14 option
+	 * C made `auto` tap instead, because a COURTING slave of ours had kept a desk's own
+	 * S-1608 from enrolling for 180 s; libreac's courtship is now bounded (4 s, then 10 s
+	 * off the wire) and the slave answers the desk's identity poll at once. `tap` stays the
+	 * explicit listen-only role. A slave and a box never defer (2026-09-17). A segment
+	 * pinned MASTER still defers beside a desk, the only thing it can do that is not a
+	 * fight, until the desk is gone. */
+	if (!hunt || intent != REAC_ROLE_INTENT_MASTER)
 		return 0;
 	return hunt->arb.state == REAC_SEGMENT_FOREIGN && hunt->arb.rival == REAC_RIVAL_DESK;
 }
