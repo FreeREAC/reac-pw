@@ -83,6 +83,7 @@
 #include <reac/transport/reac_ifscan.h>     /* which interfaces to sniff, which are segments */
 #include "reac_declared_vlan.h"   /* the VLAN segments the operator DECLARED: a trunk's list minted cold */
 #include "reac_segconf.h"         /* the ONE override file: per-segment role and ignore */
+#include "reac_desk_defer.h"         /* auto/pinned vs a foreign desk: TAP or not */
 #include "reac_roster.h"          /* every segment as one node's props (amendment §B) */
 #include "reac_roster_node.h"     /* ...and the port-less node that carries them */
 #include "reac_link_budget.h"     /* what a master costs its physical port, and whether it fits */
@@ -3378,36 +3379,21 @@ static int segment_tap_pin(const char *iface)
 	return segment_role_intent(iface) == REAC_ROLE_INTENT_TAP;
 }
 
-/* A FOREIGN DESK IS DEFERRED TO, NOT COURTED (libreac's bounded-ungranted-courtship
- * spec, "Ruling 2026-09-14: option C"; plug-and-play §4).
+/* A FOREIGN DESK IS JOINED, UNLESS THE SEGMENT IS PINNED MASTER (operator ruling
+ * 2026-12-03, arbitration §2; supersedes the 2026-09-14 option C, which tapped it).
  *
- * Measured four times beside a real M-200 on 2026-09-12: with our COURTING slave on the
- * segment the desk's own S-1608 did not enrol in 180 s, and once the desk had granted
- * our slave it blocked that box outright while it rebooted. So a segment that hears a
- * DESK and was not told to be a recorder does not court it — it TAPS it: serve what is
- * heard, transmit nothing at all. The role that never transmits is a different role, not
- * a quieter one.
- *
- * A BOX mastering the wire is NOT this case and is joined exactly as before (seventh
- * amendment; operator 2026-09-09, "a box that wants to be master gets the clock"). A box
- * runs no handshake and grants nothing, so there is no courtship of ours to block it.
- *
- * `recorder` — REAC_ROLE_<segment>=slave — stays an EXPLICIT choice and still courts;
- * the bounded courtship exists for it. A PINNED MASTER defers too: beside a desk it is
- * the only thing it can do that is not a fight, and reac_watch re-evaluates it back to
- * its pin the moment that desk is gone (#97). */
+ * `auto`, `recorder` and `box` join a desk mastering the wire as a box: its downstream
+ * lands on the graph and our return feeds it. The worry option C answered - a COURTING
+ * slave of ours kept a real desk's own S-1608 from enrolling for 180 s (2026-09-12) - is
+ * met where it lives: libreac's courtship is bounded (court 4 s, then 10 s off the wire)
+ * and the slave answers the desk's identity poll on the next slot instead of letting the
+ * grant sweep lapse. `tap` stays the explicit listen-only role. A PINNED MASTER still
+ * defers: beside a desk it is the only thing it can do that is not a fight, and
+ * reac_watch re-evaluates it back to its pin the moment that desk is gone (#97).
+ * The predicate is src/reac_desk_defer.h, so the test reaches it. */
 static int segment_defers_as_tap(enum reac_role_intent intent, const struct reac_hunt *hunt)
 {
-	/* A BOX NEVER DEFERS (2026-09-17). The deferral exists so an AUTO segment does not
-	 * court a desk that already has boxes of its own; a segment pinned `role = box` is
-	 * the case where a desk on the wire is exactly who we are there for, and deferring
-	 * turned it into a silent tap the moment the mixer spoke — measured in
-	 * tests/box-declares-its-row.sh, where the roster read `tap` with a box pinned. A
-	 * slave is already exempt for the same reason and a box is the slave end. */
-	if (!hunt || intent == REAC_ROLE_INTENT_SLAVE || intent == REAC_ROLE_INTENT_TAP ||
-	    intent == REAC_ROLE_INTENT_BOX)
-		return 0;
-	return hunt->arb.state == REAC_SEGMENT_FOREIGN && hunt->arb.rival == REAC_RIVAL_DESK;
+	return reac_segment_defers_as_tap(intent, hunt);   /* src/reac_desk_defer.h */
 }
 
 static int sniffer_open_ex(struct hearing *h, const char *name, int announce)
@@ -3579,15 +3565,14 @@ static void hearing_serve(struct hearing *h, const char *name, const struct reac
 	 * present"; a tap presents none, so a refusal or a box-master join — both of
 	 * which are decisions about what WE do on the wire — describe a segment this one
 	 * is not. What it heard is re-read by reac_tap itself, off the same frames. */
-	/* A DESK ON THE WIRE IS DEFERRED TO (courtship ruling 2026-09-14, option C). The
-	 * segment becomes a TAP here rather than a courting slave — the predicate is the one
-	 * the hunt's journal line already read, so the sentence and the act agree. */
+	/* A DESK ON A WIRE PINNED MASTER IS DEFERRED TO as a TAP; every other intent joins
+	 * it (ruling 2026-12-03). The predicate is the one the hunt's journal line already
+	 * read, so the sentence and the act agree. */
 	if (!L->cfg.tap && segment_defers_as_tap(L->cfg.role_intent, hunt)) {
 		L->cfg.tap = 1;
-		fprintf(stderr, "reac-pw: [%s] a desk masters this segment, so it is served as a "
-		        "TAP%s — never as a courting slave: with our slave present a real desk's "
-		        "own S-1608 did not enrol in 180 s (2026-09-12). %s [segment %s] role=slave asks "
-		        "for the recorder explicitly if that is what you want.\n", name,
+		fprintf(stderr, "reac-pw: [%s] a desk masters this segment and the segment is "
+		        "pinned MASTER, so it is served as a TAP%s rather than fight the desk. "
+		        "%s [segment %s] role=auto or role=slave joins the desk instead.\n", name,
 		        L->cfg.role_pinned ? " (deferring its reac-pw.conf pin until this "
 		                             "master is gone)" : "", REAC_SEGCONF_FILE, name);
 	}
@@ -4933,9 +4918,9 @@ static void hearing_hunt(struct hearing *h, uint64_t now)
 				        sn->hunt.arb.mac[0], sn->hunt.arb.mac[1], sn->hunt.arb.mac[2],
 				        sn->hunt.arb.mac[3], sn->hunt.arb.mac[4], sn->hunt.arb.mac[5],
 				        segment_defers_as_tap(segment_role_intent(sn->name), &sn->hunt)
-				          ? "TAPPING it: serving what it broadcasts and transmitting "
-				            "nothing at all, because a courting slave of ours keeps a "
-				            "desk's own boxes from enrolling"
+				          ? "TAPPING it: this segment is pinned MASTER, and a pinned "
+				            "master does not fight a desk; it serves what it hears and "
+				            "transmits nothing until the desk is gone"
 				          : "joining it as SLAVE and following its pace");
 			reac_ifscan_heard(&h->scan, sn->name, now);
 			break;
