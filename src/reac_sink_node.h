@@ -217,6 +217,13 @@ int reac_sink_node_take_reopen_role(struct reac_sink_node *n);
  * — the node then answers with the decision core alone, which never claims a swap
  * happened. */
 struct reac_role_swap;
+/* THE BOX NAMES ITS NODE PAIR (trunk-VLAN spec §11): set the suffix the NEXT filter
+ * build uses, "reac-playback.<inst>". Pre: `inst` non-empty and shorter than 64 bytes.
+ * Post: 0, and the published node (if any) is untouched until the caller unpublishes
+ * and ensures again; -1 and nothing changed otherwise. reac.segment does not move: it
+ * stays the segment the cfg named at create. Main loop only. */
+int reac_sink_node_set_inst(struct reac_sink_node *n, const char *inst);
+
 void reac_sink_node_set_role_swap(struct reac_sink_node *n, struct reac_role_swap *swap);
 
 /* Wire the peer reac-capture node's SLOT (#208) so the sink's main-loop badge timer
