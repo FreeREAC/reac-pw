@@ -5,6 +5,7 @@
 #include <reac/reac_link_state.h>
 #include "reac_node_ensure.h"  /* the shared same-box-or-rebuild decision */
 #include "reac_rate_match.h"   /* the ring level loop and its resampler ratio */
+#include "reac_pace_trim.h"    /* a master holds its rings with its own pace (#160) */
 #include "reac_graph_driver.h" /* naming a driver whose clock has no name (#159) */
 #include "reac_node_graph.h"   /* the shared is-it-on-the-graph reading */
 #include "reac_rt_planes.h"   /* what the RT callback may trust about a buffer */
@@ -103,6 +104,18 @@ struct reac_source_node {
 	 * after construction (REACPW_RATE_MATCH=0). */
 	struct reac_fill_loop fill_loop;
 	int rate_match_off;
+	/* THE MASTER'S PACE TRIM (reac_pace_trim.h), owned by the segment's sink. While it is
+	 * engaged the sink publishes the GRAPH reference (this node does not), and while the
+	 * discipline follows it the wire runs at the graph's rate and this ring holds with no
+	 * resampler. Borrowed like `pacer`; NULL on a slave. pace_held is RT-only: 1 while
+	 * this node keeps its resampler at the fixed ratio for that reason. */
+	const struct reac_pace_trim *pace_trim;
+	int pace_held;
+	/* The RX prime (on_process): RT-only state, and the samples of silence it gave the
+	 * graph instead of a read, cumulative (shown on the REAC_DEBUG ring line). */
+	int rx_priming;
+	int rx_short;              /* the last read came up short of the quantum */
+	_Atomic uint64_t rx_primed;
 	/* The correction set_rate last took, in milli-ppm, and whether it ever took one:
 	 * "never" is a link with no resampler, which reads "n/a", not 0. */
 	_Atomic int rate_match_milli_ppm;
@@ -159,7 +172,9 @@ static void on_process(void *data)
 	 * about the graph and not about this cycle's buffer: a cycle with nothing to
 	 * dequeue still had a driver, and that driver is the reference we are grading.
 	 * Inert unless the segment has a pacer and it is following (reac_pacer.h). */
-	if (n->pacer && n->position) {
+	int trim_engaged = n->pace_trim &&
+	                   atomic_load_explicit(&n->pace_trim->engaged, memory_order_acquire);
+	if (n->pacer && n->position && !trim_engaged) {
 		const struct spa_io_clock *c = &n->position->clock;
 		/* The driver's own clock name, or for an unnamed one the name its node earns
 		 * (an ALSA PCM opened by card id, #159), or "" — which the pacer refuses. */
@@ -258,9 +273,39 @@ static void on_process(void *data)
 	 * producer's drop-newest chops the stream once per cycle (a quantum-rate buzz).
 	 * SPSC-safe — the consumer owns tail. The clock loop handles fine drift; this
 	 * only catches gross over-fill. */
+	/* WHERE THE PACE HOLDS THIS RING (see the loop below): only on an equal-rate link, and
+	 * only while the discipline follows the reference the sink's trim rides on. */
+	int hold_by_pace = trim_engaged && n->pacer && n->position &&
+	                   n->position->clock.rate.denom == (uint32_t)n->sample_rate &&
+	                   (atomic_load_explicit(&n->pacer->clock_pace, memory_order_relaxed)
+	                    & 0xffu) == (uint32_t)REAC_CLOCK_SRC_GRAPH;
+	/* THE RX PRIME (reac-pw#160), the TX prime's twin. Held by the pace, this ring keeps
+	 * the level it had when the pace took it over - whatever the start or the last
+	 * resampled cycle left - and nothing moves it back. So when the pace takes it over,
+	 * and after a read the ring could not fill, the graph gets SILENCE instead of a read
+	 * until the ring holds three reads' worth (the level the resampler held it at, two
+	 * left after the read): one block of silence where the audio was starting or had
+	 * just broken, instead of a ring sitting a few milliseconds from empty. Counted. */
+	if (!hold_by_pace)
+		n->rx_priming = 0;
+	else if (!n->pace_held || n->rx_short)
+		n->rx_priming = 1;
+	int primed_now = 0;
+	if (n->rx_priming) {
+		if (reac_ring_readable(n->ring) < 3 * nframes) {
+			for (int ch = 0; ch < n->channels; ch++)
+				memset(dst[ch], 0, nframes * sizeof(float));
+			atomic_fetch_add_explicit(&n->rx_primed, nframes, memory_order_relaxed);
+			primed_now = 1;
+		} else {
+			n->rx_priming = 0;
+		}
+	}
+
 	reac_ring_trim(n->ring, nframes * 4);
 
-	reac_ring_read_planar(n->ring, dst, n->channels, nframes);
+	if (!primed_now)
+		n->rx_short = reac_ring_read_planar(n->ring, dst, n->channels, nframes) < nframes;
 
 	/* Opt-in telemetry (REAC_DEBUG): publish the last ring-read peak/fill into the
 	 * rx diagnostics for the NON-RT feeder thread to print — no fprintf on the RT
@@ -298,7 +343,20 @@ static void on_process(void *data)
 	 * SPA_IO_RATE_MATCH_FLAG_ACTIVE; with the flag down audioconvert ignores the rate and
 	 * an equal-rate link is a passthrough. The figure is published only once set_rate
 	 * took it. REACPW_RATE_MATCH=0 leaves the resampler alone and the ring to the trim. */
-	if (!n->rate_match_off) {
+	/* NOT WHERE THE PACE HOLDS IT (reac_pace_trim.h, reac-pw#160). A master whose TX ring
+	 * steers its pacer runs the wire at the graph's rate, and the box, slaved to that
+	 * pace, returns its inputs at the same rate: this ring holds with the TX ring and the
+	 * samples reach the graph untouched. Only on an equal-rate link, and only while the
+	 * discipline really follows the reference the trim rides on; anywhere else (a slave,
+	 * a graph at another rate than the wire, a PHC or a designated box) the loop below
+	 * runs as before. */
+	if (hold_by_pace && !n->pace_held) {
+		pw_stream_set_rate(n->stream, 0.0);   /* <= 0: fixed ratio, flag down */
+		n->fill_loop = (struct reac_fill_loop){ 0 };
+		atomic_store_explicit(&n->rate_match_present, 0, memory_order_relaxed);
+	}
+	n->pace_held = hold_by_pace;
+	if (!n->rate_match_off && !hold_by_pace) {
 		double ppm = reac_fill_loop_step(&n->fill_loop, (double)reac_ring_readable(n->ring),
 		                                 2.0 * (double)nframes, (double)n->sample_rate,
 		                                 n->position ? n->position->clock.nsec : 0);
@@ -371,9 +429,14 @@ void reac_source_node_publish_health(struct reac_source_node *n)
 	if (n->debug && now - n->rate_match_log_ns >= 10000000000ull) {
 		n->rate_match_log_ns = now;
 		fprintf(stderr, "reac-pw: %s: rate-match %s ppm (wire vs graph, clamped %u) "
-		        "holding the RX ring at %u frames\n", n->nodename, rm,
-		        atomic_load_explicit(&n->rate_clamped, memory_order_relaxed),
-		        reac_ring_readable(n->ring));
+		        "holding the RX ring at %u frames%s (primed %llu samples)\n", n->nodename,
+		        rm, atomic_load_explicit(&n->rate_clamped, memory_order_relaxed),
+		        reac_ring_readable(n->ring),
+		        n->pace_trim && atomic_load_explicit(&n->pace_trim->engaged,
+		                                             memory_order_relaxed)
+		        ? ", the TX ring's pace trim engaged" : "",
+		        (unsigned long long)atomic_load_explicit(&n->rx_primed,
+		                                                 memory_order_relaxed));
 	}
 	if (n->rate_match_last != INT64_MIN &&
 	    (key == n->rate_match_last ||
@@ -467,7 +530,8 @@ struct reac_source_node *reac_source_node_new(struct pw_loop *loop,
                                               int master_role,
                                               struct reac_pacer *pacer,
                                               const char *clock_ref,
-                                              int rate_match_off)
+                                              int rate_match_off,
+                                              const struct reac_pace_trim *pace_trim)
 {
 	struct reac_source_node *n = calloc(1, sizeof *n);
 	if (!n)
@@ -476,6 +540,7 @@ struct reac_source_node *reac_source_node_new(struct pw_loop *loop,
 	 * this function returns: a field the RT path reads is never filled by the caller
 	 * afterwards. */
 	n->pacer = pacer;
+	n->pace_trim = pace_trim;
 	n->rate_match_off = rate_match_off != 0;
 	if (clock_ref) {
 		snprintf(n->clock_ref, sizeof n->clock_ref, "%s", clock_ref);
@@ -900,6 +965,7 @@ int reac_source_node_ensure(struct reac_source_node **slot,
 	 * quietly disappeared — and it is set INSIDE the constructor, before the connect. */
 	*slot = reac_source_node_new(cfg->loop, cfg->ring, cfg->rx, cfg->sample_rate,
 	                             want, cfg->inst, cfg->segment, label, cfg->master_role,
-	                             cfg->pacer, cfg->clock_ref, cfg->rate_match_off);
+	                             cfg->pacer, cfg->clock_ref, cfg->rate_match_off,
+	                             cfg->pace_trim);
 	return *slot ? 0 : -1;
 }

@@ -61,6 +61,7 @@
 #include <reac/transport/reac_pacer.h>  /* REAC_PACER_GUARD_FLOOR_MIN/MAX, the range of REACPW_GUARD_FLOOR_FRAMES */
 #include "reac_source_node.h"
 #include "reac_sink_node.h"
+#include "reac_pace_trim.h"   /* REAC_PACE_TRIM_DEFAULT (#160) */
 #include "reac_box_row.h"      /* a box with no declared outputs has no reac-playback */
 #include <reac/transport/reac_slave.h>
 #include <reac/transport/reac_tap.h>       /* the PASSIVE role: serve what is heard, send nothing */
@@ -683,6 +684,11 @@ static void usage(const char *p)
 	  "                the wire-vs-graph difference is absorbed continuously instead\n"
 	  "                of running a ring dry or into its guard. The applied figure is\n"
 	  "                reac.health.rate-match-ppm. See ENV-KNOBS.md.\n"
+	  "  REACPW_PACER_TRIM=0  master role: hold the TX ring with the resampler instead\n"
+	  "                of the pace. Default ON: the TX ring's level loop trims the\n"
+	  "                pacer's period, so the wire follows the graph and the audio\n"
+	  "                crosses the boundary bit-exact; the trim is\n"
+	  "                reac.health.pace-trim-ppm. Needs clock following. See ENV-KNOBS.md.\n"
 	  "  REACPW_RT_PRIO=<1..99>  SCHED_FIFO priority for the wire-clock threads\n"
 	  "                (the master pacer, the slave upstream engine). Unset = the\n"
 	  "                built-in, which sits BELOW the PipeWire graph on purpose: a\n"
@@ -2105,6 +2111,12 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 		                               * their level loops (reac_rate_match.h).
 		                               * REACPW_RATE_MATCH=0 opts out. */
 		                              .rate_match_off = rate_match_off,
+		                              /* THE MASTER HOLDS ITS TX RING WITH ITS OWN PACE
+		                               * (reac_pace_trim.h, reac-pw#160), so the audio
+		                               * crosses the boundary bit-exact.
+		                               * REACPW_PACER_TRIM=0 keeps the resampler. */
+		                              .pace_trim_off = !reac_conf_flag("REACPW_PACER_TRIM",
+		                                                               REAC_PACE_TRIM_DEFAULT),
 		                              /* #40: the box's answer to the knock, for this
 		                               * master to hear before its pacer runs. */
 		                              .knock_answer = c->n_knock_answer ? c->knock_answer : NULL,
@@ -2426,6 +2438,7 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 		/* Before any source node is built (the deferred autodetect path builds them
 		 * from this same cfg), so every rebuild carries the clock door. */
 		L->src_cfg.pacer = reac_sink_node_pacer(L->sink);
+		L->src_cfg.pace_trim = reac_sink_node_pace_trim(L->sink);
 		L->src_cfg.clock_ref = resolve_clock_ref();
 	}
 	/* The master node publishes reac.cfg.role.state off the SEGMENT's record, so
