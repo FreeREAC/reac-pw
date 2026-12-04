@@ -327,6 +327,7 @@ struct reac_sink_node {
 	 * count is mirrored for the main loop, which publishes it beside the figure. */
 	struct reac_fill_loop fill_loop;
 	_Atomic uint32_t rate_match_clamped;
+	int rate_match_engaged;         /* RT: set_rate has raised the flag on this link */
 
 	/* Health window snapshot, refreshed by the 200 ms poll and published as node
 	 * properties when a window closes. */
@@ -424,7 +425,22 @@ static void on_process(void *data)
 	 * upstream is losing frames and this loop is the only reason it is inaudible.
 	 * That is why the pacer's own transmit deficit is fixed at source as well —
 	 * see the slot-debt branch in reac_pacer.c. */
-	if (n->rate_match && !n->rate_match_off) {
+	/* EQUAL-RATE LINKS ONLY. Across a rate change (a 192 kHz graph into a 96 kHz wire)
+	 * PipeWire 1.6.11's input-direction converter runs in split mode: it emits exactly one
+	 * duration per cycle and consumes whatever input that takes, and with the ratio moving
+	 * it lost a 64-sample block of graph input every ~22 s (omx, 2026-12-04: 18 slips in
+	 * 600 s on the TX tone, none with a counter gap, where main showed none). Until that
+	 * path can take a moving ratio the sink leaves a cross-rate link at its fixed ratio,
+	 * reports "n/a", and the TX ring is the pacer's and the guard's as before. The capture
+	 * node's output direction (merge mode) is not affected and keeps its loop. */
+	int same_rate = position->clock.rate.denom == (uint32_t)n->sample_rate;
+	if (n->rate_match && !n->rate_match_off && !same_rate && n->rate_match_engaged) {
+		pw_stream_set_rate(n->stream, 0.0);        /* <= 0: fixed ratio, flag down */
+		n->fill_loop = (struct reac_fill_loop){ 0 };
+		n->rate_match_engaged = 0;
+		atomic_store_explicit(&n->rate_match_present, 0, memory_order_relaxed);
+	}
+	if (n->rate_match && !n->rate_match_off && same_rate) {
 		uint32_t depth  = reac_frame_ring_readable(&n->pacer.ring);
 		uint32_t qf     = nframes / (uint32_t)REAC_SAMPLES_PER_PKT;
 		/* THE SETPOINT IS NOT THE GUARD'S TARGET. The guard's TARGET is 256 frames
@@ -446,6 +462,7 @@ static void on_process(void *data)
 		                                 (double)target * REAC_SAMPLES_PER_PKT,
 		                                 (double)n->sample_rate, position->clock.nsec);
 		if (pw_stream_set_rate(n->stream, reac_rate_match_ratio(ppm)) == 0) {
+			n->rate_match_engaged = 1;
 			atomic_store_explicit(&n->rate_match_milli_ppm, (int)lround(ppm * 1000.0),
 			                      memory_order_relaxed);
 			atomic_store_explicit(&n->rate_match_present, 1, memory_order_relaxed);
@@ -1227,6 +1244,7 @@ static int sink_reconnect_rate(struct reac_sink_node *n, int hz)
 	/* A new rate is a new ring regime: the loop starts unprimed and owes nothing to
 	 * the old one (process() is not running across this gap, see above). */
 	n->fill_loop = (struct reac_fill_loop){ 0 };
+	n->rate_match_engaged = 0;
 
 	uint8_t fbuf[1024];
 	struct spa_pod_builder fb = SPA_POD_BUILDER_INIT(fbuf, sizeof fbuf);
