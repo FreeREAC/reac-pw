@@ -4,7 +4,8 @@
 #include "reac_source_node.h"
 #include <reac/reac_link_state.h>
 #include "reac_node_ensure.h"  /* the shared same-box-or-rebuild decision */
-#include "reac_rate_match.h"   /* ppm -> resampler rate, shared bound */
+#include "reac_rate_match.h"   /* the ring level loop and its resampler ratio */
+#include "reac_graph_driver.h" /* naming a driver whose clock has no name (#159) */
 #include "reac_node_graph.h"   /* the shared is-it-on-the-graph reading */
 #include "reac_rt_planes.h"   /* what the RT callback may trust about a buffer */
 #include "reac_sink_format.h"  /* the shared Format pod builder + renegotiate decision
@@ -74,6 +75,10 @@ struct reac_source_node {
 	char clock_ref[64];
 	struct spa_io_position *position;   /* SPA_IO_Position area; NULL until configured */
 	char graph_clock[64];               /* last driver clock name seen (REAC_DEBUG line) */
+	uint32_t graph_clock_id;            /* and its driver's node id; SPA_ID_INVALID = none */
+	/* An unnamed driver, identified by its node (reac_graph_driver.h, #159). */
+	struct reac_graph_driver gdrv;
+	char gdrv_name[64];                 /* RT scratch for the composed name */
 	/* One diagnostic line, composed by the RT callback and printed by the main loop.
 	 * The flag is the whole handshake: RT writes the buffer only while it is 0 and then
 	 * sets it; main reads only while it is 1 and then clears it. */
@@ -156,7 +161,11 @@ static void on_process(void *data)
 	 * Inert unless the segment has a pacer and it is following (reac_pacer.h). */
 	if (n->pacer && n->position) {
 		const struct spa_io_clock *c = &n->position->clock;
-		reac_pacer_clock_publish_graph(n->pacer, c->name,
+		/* The driver's own clock name, or for an unnamed one the name its node earns
+		 * (an ALSA PCM opened by card id, #159), or "" — which the pacer refuses. */
+		const char *gname = reac_graph_driver_name(&n->gdrv, c, n->gdrv_name,
+		                                           sizeof n->gdrv_name);
+		reac_pacer_clock_publish_graph(n->pacer, gname,
 		                               (c->flags & SPA_IO_CLOCK_FLAG_FREEWHEEL) != 0,
 		                               c->rate_diff, c->nsec, n->clock_ref);
 		/* REAC_DEBUG only, and only when the DRIVER CHANGES: which clock is driving
@@ -171,14 +180,23 @@ static void on_process(void *data)
 		 * same shape as the pacer's event ring in miniature. One line per driver
 		 * change, only under REAC_DEBUG, and dropped rather than queued twice if the
 		 * main loop has not drained the last one. */
-		if (n->debug && strncmp(n->graph_clock, c->name, sizeof n->graph_clock - 1) != 0 &&
+		/* KEYED ON THE DRIVER'S ID AS WELL AS THE NAME: an unnamed clock compared equal
+		 * to the empty initial name, so the one driver this line most needed to report
+		 * was the one it never printed (#159). */
+		if (n->debug && (c->id != n->graph_clock_id ||
+		                 strncmp(n->graph_clock, gname, sizeof n->graph_clock - 1) != 0) &&
 		    atomic_load_explicit(&n->log_pending, memory_order_acquire) == 0) {
-			snprintf(n->graph_clock, sizeof n->graph_clock, "%s", c->name);
-			snprintf(n->log_line, sizeof n->log_line,
-			         "reac-pw: %s: graph clock = %s (%s)\n", n->nodename,
-			         c->name[0] ? c->name : "(unnamed)",
-			         reac_clock_name_is_hardware(c->name) ? "a hardware clock"
-			                                              : "refused: not a hardware clock");
+			n->graph_clock_id = c->id;
+			snprintf(n->graph_clock, sizeof n->graph_clock, "%s", gname);
+			if (gname[0])
+				snprintf(n->log_line, sizeof n->log_line,
+				         "reac-pw: %s: graph clock = %s (%s)\n", n->nodename, gname,
+				         reac_clock_name_is_hardware(gname)
+				                 ? "a hardware clock" : "refused: not a hardware clock");
+			else
+				snprintf(n->log_line, sizeof n->log_line,
+				         "reac-pw: %s: graph clock unnamed (driver node %u): refused "
+				         "until it is identified\n", n->nodename, c->id);
 			atomic_store_explicit(&n->log_pending, 1, memory_order_release);
 		}
 	}
@@ -336,6 +354,9 @@ void reac_source_node_publish_health(struct reac_source_node *n)
 		}
 	}
 
+	/* Identify a driver whose clock has no name, once per driver (#159). */
+	reac_graph_driver_poll(&n->gdrv, n->stream);
+
 	uint64_t now = reac_pacer_mono_ns();
 	if (now - n->rate_match_stamp_ns < 1000000000ull)
 		return;
@@ -476,6 +497,10 @@ struct reac_source_node *reac_source_node_new(struct pw_loop *loop,
 	}
 	atomic_init(&n->rate_reconnecting, 0);
 	atomic_init(&n->rate_clamped, 0);
+	/* Before the connect, like every field the RT path reads. n->nodename is filled
+	 * below and lives as long as the node, which is all `who` needs. */
+	n->graph_clock_id = SPA_ID_INVALID;
+	reac_graph_driver_init(&n->gdrv, n->nodename);
 
 	char rate_str[16];
 	snprintf(rate_str, sizeof rate_str, "1/%d", sample_rate);
@@ -558,6 +583,7 @@ struct reac_source_node *reac_source_node_new(struct pw_loop *loop,
 	if (pw_stream_connect(n->stream, PW_DIRECTION_OUTPUT, PW_ID_ANY,
 	                      PW_STREAM_FLAG_MAP_BUFFERS | PW_STREAM_FLAG_RT_PROCESS,
 	                      params, 1) < 0) {
+		reac_graph_driver_reset(&n->gdrv);
 		pw_stream_destroy(n->stream);
 		free(n);
 		return NULL;
@@ -575,6 +601,7 @@ void reac_source_node_destroy(struct reac_source_node *n)
 		 * ensure below) immediately queues a replacement stream's connect in the
 		 * same call: the two requests must reach the daemon in the order sent. */
 		pw_stream_disconnect(n->stream);
+		reac_graph_driver_reset(&n->gdrv);
 		pw_stream_destroy(n->stream);
 	}
 	pw_properties_free(n->door_keys);
