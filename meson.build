@@ -186,6 +186,7 @@ reac_pw_src = [
   'src/reac_sink_format.c',
   'src/reac_node_ensure.c',
   'src/reac_node_graph.c',
+  'src/reac_graph_driver.c',
   'src/reac_source_node.c',
   'src/reac_sink_node.c',
   'src/reac_knock_credit.c',
@@ -288,6 +289,7 @@ rt_plane_objs_common = [
   'src/reac_qdisc.c', 'src/reac_link_alias.c', 'src/reac_served_mark.c',
   'src/reac_link_budget.c', 'src/reac_declared_vlan.c', 'src/reac_segconf.c',
   'src/reac_roster.c', 'src/reac_roster_node.c', 'src/reac_launch_report.c', 'src/reac_phc.c',
+  'src/reac_graph_driver.c',
 ]
 # Sanitized only on request (-Dsanitize_tests=true): the default build, and the package %check,
 # have no libasan/libubsan. The assertions on counters and samples hold either way.
@@ -1994,6 +1996,14 @@ source_format_test = executable('test_reac_source_format',
   include_directories : src_inc,
   dependencies : [spa_dep, libreac_dep, libreac_transport_dep])
 test('reac_source_format', source_format_test)
+
+# --- unit test: reac_graph_driver -- a graph driver whose clock has no name (#159) ---
+# The pure naming and the RT read; the registry binding is proven on the rig.
+graph_driver_test = executable('test_reac_graph_driver',
+  ['tests/test_reac_graph_driver.c'],
+  include_directories : src_inc,
+  dependencies : [pipewire_dep, spa_dep, libreac_dep, libreac_transport_dep, m_dep])
+test('reac_graph_driver', graph_driver_test)
 
 # --- unit test: the source node's follower rate stays inside the sink's bound -
 # Pure header (reac_rate_match.h): a wrong-pace master (0.5x, 2x), the extremes of the

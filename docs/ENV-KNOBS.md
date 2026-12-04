@@ -113,6 +113,15 @@ A `marginal` reference is still followed and loudly flagged rather than ejected 
 ejecting it mid-run would reset the stability measurement and flap a live segment
 on an opinion formed too soon.
 
+**A driver whose clock has no name** is identified by its node instead. SPA's ALSA
+PCM names its clock after the card number (`api.alsa.c-1`); a PCM opened by card ID
+(`api.alsa.path = "hw:CODEC"`) leaves the name empty. reac-pw then reads the driver
+node's properties and, for an ALSA PCM, grades it as
+`api.alsa.<path>:<node.name>` (so an HDMI sink is still `unusable`). Any other
+unnamed driver is refused as a reference, and a `reac-clock: ... graph clock
+unnamed ... REFUSED` line names the node and its factory. Giving the driver a
+`clock.name`, or opening the card by number (`hw:N`), avoids both.
+
 Every knob above is also in `reac-pw --help` (the `environment` section of
 `usage()` in `src/main.c`); keep the code, `usage()` and this file in sync when a
 knob is added or removed.

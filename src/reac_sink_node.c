@@ -24,6 +24,7 @@
  * decodes, with the cdea/cfea control frames interspersed ~1/s. */
 
 #include "reac_sink_node.h"
+#include "reac_graph_driver.h"   /* naming a driver whose clock has no name (#159) */
 #include "reac_knock_credit.h"
 #include <reac/transport/reac_segment_ident.h> /* REAC_PROP_SEGMENT — the segment names itself */
 #include "reac_source_node.h" /* peer reac-capture badge push (#208) */
@@ -328,6 +329,9 @@ struct reac_sink_node {
 	struct reac_fill_loop fill_loop;
 	_Atomic uint32_t rate_match_clamped;
 	int rate_match_engaged;         /* RT: set_rate has raised the flag on this link */
+	/* An unnamed graph driver, identified by its node (reac_graph_driver.h, #159). */
+	struct reac_graph_driver gdrv;
+	char gdrv_name[64];             /* RT scratch for the composed name */
 
 	/* Health window snapshot, refreshed by the 200 ms poll and published as node
 	 * properties when a window closes. */
@@ -501,7 +505,11 @@ static void on_process(void *data)
 	 * 64-byte name plus four relaxed atomics, no allocation and no syscall. */
 	{
 		const struct spa_io_clock *c = &position->clock;
-		reac_pacer_clock_publish_graph(&n->pacer, c->name,
+		/* An unnamed driver (an ALSA PCM opened by card id) is named by its node, or
+		 * stays "" and is refused (#159). */
+		const char *gname = reac_graph_driver_name(&n->gdrv, c, n->gdrv_name,
+		                                           sizeof n->gdrv_name);
+		reac_pacer_clock_publish_graph(&n->pacer, gname,
 		                               (c->flags & SPA_IO_CLOCK_FLAG_FREEWHEEL) != 0,
 		                               c->rate_diff, c->nsec, n->clock_ref);
 	}
@@ -2010,6 +2018,7 @@ static void on_log_timer(void *data, uint64_t expirations)
 	if (n->rate_src && reac_master_has_box(&n->pacer.master))
 		reac_rx_peer_reset(n->rate_src, n->pacer.master.box_mac,
 		                   n->pacer.master.session_seq);
+	reac_graph_driver_poll(&n->gdrv, n->stream);   /* name an unnamed driver (#159) */
 	sink_publish_box_clock(n);     /* before the drain, so a change prints now */
 	reac_pacer_log_drain(&n->pacer, stderr);
 	sink_door_follow(n);           /* before the publishers: a new door starts blank */
@@ -2179,6 +2188,7 @@ static int sink_open_filter(struct reac_sink_node *n, const char *label)
 	if (pw_stream_connect(n->stream, PW_DIRECTION_INPUT, PW_ID_ANY,
 	                      PW_STREAM_FLAG_MAP_BUFFERS | PW_STREAM_FLAG_RT_PROCESS,
 	                      sparams, nsp) < 0) {
+		reac_graph_driver_reset(&n->gdrv);
 		pw_stream_destroy(n->stream);
 		n->stream = NULL;
 		return -1;
@@ -2248,6 +2258,7 @@ struct reac_sink_node *reac_sink_node_new(struct pw_loop *loop,
 	struct reac_sink_node *n = calloc(1, sizeof *n);
 	if (!n)
 		return NULL;
+	reac_graph_driver_init(&n->gdrv, "reac-playback");
 	n->loop = loop;
 	n->inst = cfg->inst;          /* stable for the process; used by every filter build */
 	n->disco_ifname = cfg->ifname;
@@ -2594,6 +2605,7 @@ int reac_sink_node_ensure(struct reac_sink_node *n, int channels, const char *la
 	 * live pw-dump count is still what proves the graph itself never shows both. */
 	if (n->stream) {
 		pw_stream_disconnect(n->stream);
+		reac_graph_driver_reset(&n->gdrv);
 		pw_stream_destroy(n->stream);
 		n->stream = NULL;
 	}
@@ -2612,6 +2624,7 @@ void reac_sink_node_unpublish(struct reac_sink_node *n)
 	 * are untouched, because the engine keeps driving the wire while no box is on it —
 	 * that is how the next one is found. */
 	pw_stream_disconnect(n->stream);
+	reac_graph_driver_reset(&n->gdrv);
 	pw_stream_destroy(n->stream);
 	n->stream = NULL;
 	n->position = NULL;
@@ -2717,8 +2730,10 @@ void reac_sink_node_destroy(struct reac_sink_node *n)
 	if (n->link_src)
 		pw_loop_destroy_source(n->loop, n->link_src);
 	reac_linkmon_close(&n->linkmon);
-	if (n->stream)
+	if (n->stream) {
+		reac_graph_driver_reset(&n->gdrv);
 		pw_stream_destroy(n->stream);   /* stops process() submits first */
+	}
 	if (n->pacer_open) {
 		reac_pacer_stop(&n->pacer);     /* join the RT thread */
 		/* Final drain + counters: the shutdown summary of the establishment. */
