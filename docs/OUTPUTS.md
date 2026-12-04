@@ -81,8 +81,9 @@ Into a DAW — Ardour/Reaper under PipeWire expose input ports; link
 `capture_01..NN` to the DAW's track inputs in qpwgraph or with
 `pw-link`. The source advertises `node.rate = 1/<recovered rate>`, so
 the DAW sees the desk's rate; if its own clock differs, PipeWire
-async-resamples on the link (the Tier-A bridge — reac-pw publishes the
-counter-slope ppm into `io_rate_match`, no work for you).
+async-resamples on the link (the Tier-A bridge — reac-pw holds the capture
+ring's fill with its own resampler, so the desk-vs-graph difference is
+absorbed continuously; no work for you).
 
 Clock note: by default `reac:capture` is a *follower* (the DAC/graph
 drives, PipeWire resamples REAC into it). For a pure monitor you can run

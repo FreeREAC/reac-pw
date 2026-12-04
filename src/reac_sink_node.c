@@ -323,6 +323,11 @@ struct reac_sink_node {
 	/* Have we ever been handed a rate-match area? Distinguishes "no resampler on
 	 * this link" from "a resampler we are steering to zero". */
 	_Atomic int rate_match_present;
+	/* The level loop behind that correction (reac_rate_match.h): RT-owned. Its clamp
+	 * count is mirrored for the main loop, which publishes it beside the figure. */
+	struct reac_fill_loop fill_loop;
+	_Atomic uint32_t rate_match_clamped;
+	int rate_match_engaged;         /* RT: set_rate has raised the flag on this link */
 
 	/* Health window snapshot, refreshed by the 200 ms poll and published as node
 	 * properties when a window closes. */
@@ -383,9 +388,15 @@ static void on_process(void *data)
 		pw_stream_queue_buffer(n->stream, pwb);
 		return;
 	}
+	/* BOUNDED BY THE PLANE, NOT BY THE QUANTUM. With the resampler active (reac-pw#158)
+	 * an equal-rate link hands over the quantum plus or minus a sample, and clamping a
+	 * 257-frame chunk to a 256 quantum threw a sample away every time the resampler
+	 * gave one more: a click per slip, at the rate of the correction. The plane's own
+	 * capacity is the only bound that is about memory. */
 	uint32_t nframes = sbuf->datas[0].chunk->size / (uint32_t)sizeof(float);
-	if (nframes > position->clock.duration)
-		nframes = position->clock.duration;
+	uint32_t plane_cap = sbuf->datas[0].maxsize / (uint32_t)sizeof(float);
+	if (nframes > plane_cap)
+		nframes = plane_cap;
 
 	/* Publish the graph quantum so the pacer's depth guard sizes its band off the
 	 * ACTUAL producer burst (up to one quantum of frames pushed per callback), not
@@ -407,40 +418,57 @@ static void on_process(void *data)
 	 * the error that is actually there, whatever caused it, and it is the same
 	 * error the guard was about to correct with a machete.
 	 *
-	 * PROPORTIONAL, BOUNDED, AND HONEST ABOUT WHAT IT IS. It does not abolish
+	 * A LEVEL LOOP, BOUNDED, AND HONEST ABOUT WHAT IT IS. It does not abolish
 	 * drift, it moves it into the resampler, so the correction it is applying is
 	 * published (reac.health.rate-match-ppm) for an operator to watch. A large and
 	 * steady correction is a FAULT REPORT, not a success: it means something
 	 * upstream is losing frames and this loop is the only reason it is inaudible.
 	 * That is why the pacer's own transmit deficit is fixed at source as well —
 	 * see the slot-debt branch in reac_pacer.c. */
-	if (n->rate_match && !n->rate_match_off) {
+	/* EQUAL-RATE LINKS ONLY. Across a rate change (a 192 kHz graph into a 96 kHz wire)
+	 * PipeWire 1.6.11's input-direction converter runs in split mode: it emits exactly one
+	 * duration per cycle and consumes whatever input that takes, and with the ratio moving
+	 * it lost a 64-sample block of graph input every ~22 s (omx, 2026-12-04: 18 slips in
+	 * 600 s on the TX tone, none with a counter gap, where main showed none). Until that
+	 * path can take a moving ratio the sink leaves a cross-rate link at its fixed ratio,
+	 * reports "n/a", and the TX ring is the pacer's and the guard's as before. The capture
+	 * node's output direction (merge mode) is not affected and keeps its loop. */
+	int same_rate = position->clock.rate.denom == (uint32_t)n->sample_rate;
+	if (n->rate_match && !n->rate_match_off && !same_rate && n->rate_match_engaged) {
+		pw_stream_set_rate(n->stream, 0.0);        /* <= 0: fixed ratio, flag down */
+		n->fill_loop = (struct reac_fill_loop){ 0 };
+		n->rate_match_engaged = 0;
+		atomic_store_explicit(&n->rate_match_present, 0, memory_order_relaxed);
+	}
+	if (n->rate_match && !n->rate_match_off && same_rate) {
 		uint32_t depth  = reac_frame_ring_readable(&n->pacer.ring);
 		uint32_t qf     = nframes / (uint32_t)REAC_SAMPLES_PER_PKT;
-		/* THE SETPOINT IS NOT THE GUARD'S TARGET, and getting that wrong would have
-		 * cost most of what the slot-debt fix just won. The guard's TARGET is 256
-		 * frames — 64 ms — because it is a place to drain TO after a pathological
-		 * excursion, not a depth the ring should sit at. With the pacer keeping up
-		 * (measured: 22-62 frames, 5.5-15.5 ms) a loop that servoed to 256 would
-		 * deliberately ADD 50 ms of latency to make room for itself.
+		/* THE SETPOINT IS NOT THE GUARD'S TARGET. The guard's TARGET is 256 frames
+		 * (64 ms), a place to drain TO after a pathological excursion, not a depth the
+		 * ring should sit at. With the pacer keeping up (measured: 22-62 frames) a loop
+		 * that servoed to 256 would ADD 50 ms of latency to make room for itself. The
+		 * setpoint is what the ring needs: two producer bursts, a burst plus the one
+		 * behind it (2 x 21 = 42 frames = 10.5 ms at a 256 quantum) - the middle of
+		 * where the ring settles on its own. The loop HOLDS the ring there.
 		 *
-		 * So the setpoint is what the ring actually needs: two producer bursts. The
-		 * graph pushes up to one quantum of frames per callback, so two covers a
-		 * burst plus the one behind it, and the guard's HIGH stays a ceiling nobody
-		 * approaches. On this rig that is 2 x 21 = 42 frames = 10.5 ms — the middle
-		 * of where the ring already settles on its own, which is the point: the
-		 * matcher's job is to HOLD the ring where the pacer put it, not to fill it. */
+		 * THE LOOP AND ITS APPLICATION: reac_rate_match.h. Closed on the ring, so what it
+		 * integrates is the wire against the GRAPH (reac-pw#157), and handed over through
+		 * pw_stream_set_rate, the only call that also raises
+		 * SPA_IO_RATE_MATCH_FLAG_ACTIVE (reac-pw#158): with the flag down audioconvert
+		 * reads none of it. The reported figure is stored only once set_rate took it. */
 		uint32_t target = qf * 2 > 8 ? qf * 2 : 8;
-		double err = ((double)depth - (double)target) / (double)target;
-		if (err >  1.0) err =  1.0;
-		if (err < -1.0) err = -1.0;
-		/* depth ABOVE target => we are consuming too slowly => ask the resampler
-		 * for fewer samples per second, i.e. a rate below nominal. */
-		double ppm = -err * (double)REAC_RATE_MATCH_MAX_PPM;
-		n->rate_match->rate = 1.0 + ppm / 1e6;
-		atomic_store_explicit(&n->rate_match_milli_ppm, (int)(ppm * 1000.0),
+		double ppm = reac_fill_loop_step(&n->fill_loop,
+		                                 (double)depth * REAC_SAMPLES_PER_PKT,
+		                                 (double)target * REAC_SAMPLES_PER_PKT,
+		                                 (double)n->sample_rate, position->clock.nsec);
+		if (pw_stream_set_rate(n->stream, reac_rate_match_ratio(ppm)) == 0) {
+			n->rate_match_engaged = 1;
+			atomic_store_explicit(&n->rate_match_milli_ppm, (int)lround(ppm * 1000.0),
+			                      memory_order_relaxed);
+			atomic_store_explicit(&n->rate_match_present, 1, memory_order_relaxed);
+		}
+		atomic_store_explicit(&n->rate_match_clamped, n->fill_loop.clamped,
 		                      memory_order_relaxed);
-		atomic_store_explicit(&n->rate_match_present, 1, memory_order_relaxed);
 	}
 
 	/* GRAPH CLOCK REFERENCE (#75). This callback is the one place that sees the
@@ -1213,6 +1241,10 @@ static int sink_reconnect_rate(struct reac_sink_node *n, int hz)
 	pw_stream_disconnect(n->stream);
 	n->position = NULL;
 	n->rate_match = NULL;
+	/* A new rate is a new ring regime: the loop starts unprimed and owes nothing to
+	 * the old one (process() is not running across this gap, see above). */
+	n->fill_loop = (struct reac_fill_loop){ 0 };
+	n->rate_match_engaged = 0;
 
 	uint8_t fbuf[1024];
 	struct spa_pod_builder fb = SPA_POD_BUILDER_INIT(fbuf, sizeof fbuf);
@@ -1667,6 +1699,9 @@ static void sink_publish_health(struct reac_sink_node *n)
 		                              memory_order_relaxed) / 1000.0);
 	else
 		snprintf(rmatch, sizeof rmatch, "n/a");
+	/* Samples the level loop pinned at +-REAC_RATE_MATCH_MAX_PPM, cumulative. Not
+	 * zero means a clock outside anything a resampler should be asked to bridge. */
+	unsigned rm_clamped = atomic_load_explicit(&n->rate_match_clamped, memory_order_relaxed);
 
 	/* WHICH BACKEND IS REALLY ON THE WIRE, AND WHY. Read off the pacer's handle,
 	 * never off the knob: a pacer whose ETF arming was refused must not be able to
@@ -1812,20 +1847,20 @@ static void sink_publish_health(struct reac_sink_node *n)
 		fprintf(stderr,
 		        "reac-health: drift %+.1f ppm | discard %.3f frames/s (%.3f ms/s) | "
 		        "ring %u frames (%.2f ms) | %s | tx_errors %llu | "
-		        "rate-match %s ppm | pacer %s\n",
+		        "rate-match %s ppm (clamped %u) | pacer %s\n",
 		        h->drift_ppm, h->discard_fps, h->discard_ms_per_s,
 		        h->ring_frames, h->ring_ms, etf_line,
-		        (unsigned long long)h->tx_errors, rmatch, pacer_line);
+		        (unsigned long long)h->tx_errors, rmatch, rm_clamped, pacer_line);
 	else
 		fprintf(stderr,
 		        "reac-health: drift %+.1f ppm | discard %.3f frames/s (%.3f ms/s) | "
 		        "ring %u frames (%.2f ms) | late %.2f/s (catchup %.2f/s, dropped %.2f/s, "
-		        "worst debt %u slots) | tx_errors %llu | rate-match %s ppm | "
+		        "worst debt %u slots) | tx_errors %llu | rate-match %s ppm (clamped %u) | "
 		        "pacer %s\n",
 		        h->drift_ppm, h->discard_fps, h->discard_ms_per_s,
 		        h->ring_frames, h->ring_ms, h->late_wakes_ps,
 		        h->slots_catchup_ps, h->slots_dropped_ps, h->slot_debt_max,
-		        (unsigned long long)h->tx_errors, rmatch, pacer_line);
+		        (unsigned long long)h->tx_errors, rmatch, rm_clamped, pacer_line);
 }
 
 /* MAIN LOOP: advertise the node's graph->wire delay as SPA_PARAM_ProcessLatency
