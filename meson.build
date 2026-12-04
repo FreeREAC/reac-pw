@@ -2015,6 +2015,16 @@ rate_match_test = executable('test_reac_rate_match',
   dependencies : [m_dep])
 test('reac_rate_match', rate_match_test)
 
+# --- unit test: the master's pace trim (reac_pace_trim.h, reac-pw#160) ----------
+# The TX ring held by the pacer's own period through libreac's REAL clock discipline:
+# two simulated hours per rate x card, a 192 kHz graph into a 96 kHz wire, a DLL reset
+# held, the bound, the gate. Red arms: no trim, no hold.
+pace_trim_test = executable('test_reac_pace_trim',
+  ['tests/test_reac_pace_trim.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, m_dep])
+test('reac_pace_trim', pace_trim_test, timeout : 120)
+
 # --- unit test: reac_node_ensure — the shared same-box-or-rebuild decision ---
 # (2026-08-26-duplicate-reac-node). Pure: no pw_stream, no
 # socket. Proves the identity comparison both reac_sink_node_ensure and

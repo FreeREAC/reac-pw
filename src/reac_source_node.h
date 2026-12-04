@@ -31,6 +31,7 @@ struct reac_source_node;
  * recognition path can (re)size the node with one call without re-plumbing the
  * ring/rx/loop each time (they are process-lifetime constants). */
 struct reac_pacer;   /* reac_pacer.h — the master engine's cadence + clock discipline */
+struct reac_pace_trim;   /* reac_pace_trim.h — the master's TX ring steering that cadence */
 
 struct reac_source_node_cfg {
 	struct pw_loop   *loop;
@@ -63,6 +64,10 @@ struct reac_source_node_cfg {
 	 * resampler and the ring is left to its trim. Zero (a zero-initialised cfg, and
 	 * the shipped default) holds the ring at the clock boundary (reac-pw#157). */
 	int               rate_match_off;
+	/* The segment's pace trim (reac_sink_node_pace_trim), borrowed like `pacer`: while
+	 * it is engaged the sink publishes the graph sample and this node's RX ring is held
+	 * by the pace, not the resampler (reac_pace_trim.h). NULL on a slave. */
+	const struct reac_pace_trim *pace_trim;
 };
 
 /* Create + connect the source node onto the given PipeWire loop. Reads from
@@ -99,7 +104,8 @@ struct reac_source_node_cfg {
  *   needed either.
  * Returns the node or NULL. */
 /* `rate_match_off`: the cfg field of the same name, taken here for the same reason.
- * `pacer` / `clock_ref`: the segment's clock discipline and the operator's designation,
+ * `pacer` / `clock_ref` / `pace_trim`: the segment's clock discipline, the operator's
+ * designation and the sink's pace trim,
  * taken HERE rather than assigned after the call, because the RT callback reads them and
  * pw_stream_connect can start it before a caller's next line runs. Both may be NULL. */
 /* `segment` overrides the `reac.segment` identity; NULL means it is `inst` (see the
@@ -115,7 +121,8 @@ struct reac_source_node *reac_source_node_new(struct pw_loop *loop,
                                               int master_role,
                                               struct reac_pacer *pacer,
                                               const char *clock_ref,
-                                              int rate_match_off);
+                                              int rate_match_off,
+                                              const struct reac_pace_trim *pace_trim);
 
 void reac_source_node_destroy(struct reac_source_node *n);
 

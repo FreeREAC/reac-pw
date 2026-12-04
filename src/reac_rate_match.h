@@ -75,22 +75,27 @@ static inline double reac_fill_clamp(double v, double lim)
 }
 
 /* Feed one fill sample; returns the correction in ppm, POSITIVE when the ring is filling
- * (its producer outruns its consumer, so the resampler must take more input per output).
+ * (its producer outruns its consumer, so the resampler must take more input per output,
+ * or the pacer must drain it faster).
  *
- * pre:  fill_frames >= 0, setpoint_frames > 0, rate_hz > 0, all finite; now_ns is the
- *       graph's monotonic cycle time.
- * post: |return| <= REAC_RATE_MATCH_MAX_PPM and |l->integ_ppm| <= REAC_RATE_MATCH_MAX_PPM.
+ * The SAME loop serves the master's pace trim (reac_pace_trim.h), whose actuator has a
+ * narrower range: `lim` is the bound of whichever actuator the caller drives.
+ *
+ * pre:  fill_frames >= 0, setpoint_frames > 0, rate_hz > 0, lim > 0, all finite; now_ns
+ *       is the graph's monotonic cycle time.
+ * post: |return| <= lim and |l->integ_ppm| <= lim.
  *       A sample that breaks the precondition, or whose time runs backwards, changes
  *       nothing and returns l->out_ppm. The first sample, and the first after a gap
  *       longer than REAC_FILL_GAP_S, primes the smoother and returns the integrator
  *       alone, so a fresh loop asks for nothing it has not measured. */
-static inline double reac_fill_loop_step(struct reac_fill_loop *l, double fill_frames,
-                                         double setpoint_frames, double rate_hz,
-                                         uint64_t now_ns)
+static inline double reac_fill_loop_step_bounded(struct reac_fill_loop *l, double fill_frames,
+                                                 double setpoint_frames, double rate_hz,
+                                                 uint64_t now_ns, double lim)
 {
-	const double lim = (double)REAC_RATE_MATCH_MAX_PPM;
 	if (!l)
 		return 0.0;
+	if (!isfinite(lim) || lim <= 0.0)
+		return l->out_ppm;
 	if (!isfinite(fill_frames) || !isfinite(setpoint_frames) || !isfinite(rate_hz) ||
 	    fill_frames < 0.0 || setpoint_frames <= 0.0 || rate_hz <= 0.0 ||
 	    (l->last_ns && now_ns < l->last_ns))
@@ -118,6 +123,15 @@ static inline double reac_fill_loop_step(struct reac_fill_loop *l, double fill_f
 	l->integ_ppm = reac_fill_clamp(integ, lim);
 	l->out_ppm = out;
 	return out;
+}
+
+/* The resampler's loop: reac_fill_loop_step_bounded at +-REAC_RATE_MATCH_MAX_PPM. */
+static inline double reac_fill_loop_step(struct reac_fill_loop *l, double fill_frames,
+                                         double setpoint_frames, double rate_hz,
+                                         uint64_t now_ns)
+{
+	return reac_fill_loop_step_bounded(l, fill_frames, setpoint_frames, rate_hz, now_ns,
+	                                   (double)REAC_RATE_MATCH_MAX_PPM);
 }
 
 /* The ratio pw_stream_set_rate takes for a correction from reac_fill_loop_step. The SAME

@@ -97,6 +97,9 @@ struct reac_sink_cfg {
 	 * the default is off is written where it is set, in main.c: the loop's sign
 	 * is verified on hardware and its measurement phase is not. */
 	int rate_match_off;
+	/* Nonzero = REACPW_PACER_TRIM=0: a master holds its TX ring with the resampler
+	 * (reac-pw#157) instead of its own pace (reac_pace_trim.h, reac-pw#160). */
+	int pace_trim_off;
 	/* THE SLAVE'S UPSTREAM CARRIER (0.5.6). Set on a segment JOINED to a box master:
 	 * this node runs with NO pacer and NO socket of its own, and its process() writes
 	 * the graph's PCM into this planar ring for `reac_slave` to place in the box's
@@ -242,6 +245,12 @@ void reac_sink_node_restamp_peer(struct reac_sink_node *n);
  * this sink does, which outlives every source rebuild. NULL for a sink that is not a
  * master engine. */
 struct reac_pacer *reac_sink_node_pacer(struct reac_sink_node *n);
+
+/* The segment's pace trim (reac_pace_trim.h), so the capture node knows when the GRAPH
+ * reference and the RX ring are held by the pace. Borrowed, same lifetime as the pacer
+ * above; NULL for a NULL sink. */
+struct reac_pace_trim;
+const struct reac_pace_trim *reac_sink_node_pace_trim(const struct reac_sink_node *n);
 
 /* IS A STAGEBOX MASTERING THE WIRE WE ARE DRIVING, with nobody enrolled to us?
  *
