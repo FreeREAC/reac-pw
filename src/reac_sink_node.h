@@ -295,12 +295,11 @@ int reac_sink_node_on_graph(const struct reac_sink_node *n, const char **why);
 void reac_sink_node_destroy(struct reac_sink_node *n);
 
 /* The bound on the correction handed to PipeWire's resampler is REAC_RATE_MATCH_MAX_PPM
- * (reac_rate_match.h), shared with the source node. Sized so the level loop settles
- * WELL inside the guard band rather than against it: with the pacer's measured 900 ppm
- * deficit and a proportional loop, the steady-state depth is target * (1 + drift/MAX),
- * which at 5000 ppm is 1.18 * target, below the guard's HIGH at 2 * target. If it is
- * ever REACHED the loop has lost authority and the discards come back, which is why the
- * applied correction is published rather than assumed. */
+ * (reac_rate_match.h), shared with the source node, and so is the level loop that
+ * computes it. A loop with an integrator holds the ring AT its setpoint whatever the
+ * steady drift, so the bound is about clocks, not about where the depth settles; if it
+ * is ever REACHED the loop has lost authority, which is why the applied correction and
+ * its clamp count are published rather than assumed. */
 #include "reac_rate_match.h"
 
 #endif /* REAC_SINK_NODE_H */

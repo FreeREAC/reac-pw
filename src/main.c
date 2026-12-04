@@ -677,12 +677,12 @@ static void usage(const char *p)
 	  REACPW_STR(REAC_PKT_RATE_96K) " fps on\n"
 	  "                the default 2500 us lead), because everything inside the lead\n"
 	  "                is repayable by construction. -1 = never repay.\n"
-	  "  REACPW_RATE_MATCH=1  master role: OPT IN to publishing io_rate_match on\n"
-	  "                the sink, so PipeWire's resampler absorbs the residual\n"
-	  "                graph/wire difference instead of the depth guard discarding\n"
-	  "                it. Default OFF: the loop's sign is verified but its\n"
-	  "                measurement phase is not, so it spends most of its\n"
-	  "                authority on a standing correction. See ENV-KNOBS.md.\n"
+	  "  REACPW_RATE_MATCH=0  opt OUT of holding the rings at the clock boundary.\n"
+	  "                Default ON: the sink's TX ring and the capture node's RX ring\n"
+	  "                each steer their own PipeWire resampler from their fill, so\n"
+	  "                the wire-vs-graph difference is absorbed continuously instead\n"
+	  "                of running a ring dry or into its guard. The applied figure is\n"
+	  "                reac.health.rate-match-ppm. See ENV-KNOBS.md.\n"
 	  "  REACPW_RT_PRIO=<1..99>  SCHED_FIFO priority for the wire-clock threads\n"
 	  "                (the master pacer, the slave upstream engine). Unset = the\n"
 	  "                built-in, which sits BELOW the PipeWire graph on purpose: a\n"
@@ -1729,6 +1729,8 @@ static int listener_open_tap(struct listener *L, struct pw_loop *loop)
 			 * handshake it never runs. */
 			.master_role = 0,
 			.clock_ref = NULL,
+			/* The ring the tap reads is held like any other (reac-pw#157). */
+			.rate_match_off = !reac_conf_flag("REACPW_RATE_MATCH", REAC_RATE_MATCH_DEFAULT),
 		};
 		if (reac_source_node_ensure(&L->tap_src[i], &L->tap_src_cfg[i],
 		                            (int)st->channels, NULL) != 0) {
@@ -1983,6 +1985,9 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 		 * door takes the slave shape, which is also what stamps reac.segment on this
 		 * node and makes it the segment's one doorway (reac_segment_ident.h). */
 		.master_role = (c->role == REAC_ROLE_MASTER && !c->door_only),
+		/* The RX ring's level loop (reac-pw#157), the same knob and default as the
+		 * sink's below. */
+		.rate_match_off = !reac_conf_flag("REACPW_RATE_MATCH", REAC_RATE_MATCH_DEFAULT),
 		/* .pacer is filled once the sink exists, below: this node publishes the
 		 * graph-clock sample too, because it is the node a console actually links
 		 * and therefore often the only one the graph drives. */
@@ -2063,7 +2068,8 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 		int clock_follow = reac_conf_flag("REACPW_CLOCK_FOLLOW", REAC_CLOCK_FOLLOW_DEFAULT);
 		const char *clock_ref = resolve_clock_ref();
 		int catchup_max_slots = g_knob_catchup_max_slots;   /* checked at the door */
-		int rate_match_off = reac_conf_flag("REACPW_RATE_MATCH", 0) ? 0 : -1;
+		int rate_match_off = reac_conf_flag("REACPW_RATE_MATCH", REAC_RATE_MATCH_DEFAULT)
+		                     ? 0 : -1;
 		struct reac_sink_cfg scfg = { .ifname = c->tx_if,
 		                              /* The graph filter is DEFERRED until a box is
 		                               * recognized (reac_sink_node_new leaves it at 0
@@ -2094,10 +2100,10 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 		                              /* Slot-debt budget. Unset -> the measured
 		                               * default; see reac_pacer.h. */
 		                              .catchup_max_slots = catchup_max_slots,
-		                              /* RATE MATCHING SHIPS OFF. OPT IN WITH
-		                               * REACPW_RATE_MATCH=1. See reac_pacer.h's
-		                               * cfg.rate_match_off for the full measurement —
-		                               * unchanged by this refactor. */
+		                              /* RATE MATCHING SHIPS ON (reac-pw#157): both
+		                               * rings are held at the clock boundary by
+		                               * their level loops (reac_rate_match.h).
+		                               * REACPW_RATE_MATCH=0 opts out. */
 		                              .rate_match_off = rate_match_off,
 		                              /* #40: the box's answer to the knock, for this
 		                               * master to hear before its pacer runs. */

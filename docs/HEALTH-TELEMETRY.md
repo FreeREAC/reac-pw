@@ -25,7 +25,7 @@ else. The same window is also written to stderr as a `reac-health:` line.
 | `reac.health.dropped-slots-per-s` | 1/s | Overslept slots abandoned because the debt exceeded the catch-up budget. |
 | `reac.health.ring-frames` | frames | TX ring depth at the window's close. |
 | `reac.health.ring-ms` | ms | The same depth as graph-to-wire latency. |
-| `reac.health.rate-match-ppm` | ppm, or `n/a` | The correction currently handed to PipeWire's resampler. `n/a` means the link has no resampler to steer, not zero correction. |
+| `reac.health.rate-match-ppm` | ppm, or `n/a` | The correction PipeWire's resampler is applying, on both `reac-playback` and `reac-capture`: the ring's level loop output, stored only once `pw_stream_set_rate` accepted it, so it is never a figure nothing applies. In steady state it is the wire's rate against the graph clock. `n/a` means the link has no resampler to steer (or `REACPW_RATE_MATCH=0`), not zero correction. |
 | `reac.health.launch-miss-per-s` | 1/s, or `n/a` | **ETF only.** Frames the etf qdisc would not launch, from the kernel's own drop counter over `RTM_GETQDISC`. This is the ETF backend's transmit fault: a frame whose launch time had already passed when it reached the qdisc. `n/a` on the thread backend (no qdisc) and when the dump could not be made — never 0, which would read as "nothing was dropped". |
 | `reac.health.qdisc-drops` | count, or `n/a` | **ETF only.** The same counter, cumulative, for differencing by hand. |
 | `reac.health.wake-late-us` | µs, or `n/a` | **ETF only.** An upper bound on the worst single WAKE lateness in the window (the debt in slots × the slot period). Harmless while it stays under the lead. |
