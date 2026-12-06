@@ -37,6 +37,7 @@
 #include <spa/node/io.h>   /* struct spa_io_rate_match + SPA_IO_RateMatch */
 #include "reac_headamp_prop.h"   /* live head-amp control parse */
 #include "reac_headamp_state.h"  /* the head-amp door's READ side: asserted + refusal */
+#include "reac_node_caps.h"     /* omx.caps: the enrolled box's capabilities on the door */
 #include "reac_rate_cfg.h"       /* live reac.cfg.rate parse + decision core */
 #include "reac_facts_pw.h"       /* the protocol's numbers, from their one declaration */
 #include "reac_sink_format.h"    /* the Format pod + renegotiate decision (#4.3) */
@@ -1208,6 +1209,25 @@ static void sink_door_follow(struct reac_sink_node *n)
 	}
 }
 
+/* The door's `omx.caps` for the box this tick sees (FreeREAC/reac-pw#27, spec
+ * 2026-10-17-uniform-node-capabilities §4b): its inputs on the reac-capture this segment
+ * builds, or "" with no box, so a departed box's document is overwritten (update_properties
+ * merges). Recomposed whenever the badge is, because it changes with the same facts: the
+ * box's row (width, name) and its address. */
+static void sink_caps_document(const struct reac_sink_node *n, const struct reac_box_model *bm,
+                               uint64_t box_mac, char *out, size_t cap)
+{
+	char capture[96];
+	reac_capture_node_name(n->inst, capture, sizeof capture);
+	struct reac_node_caps_box box = {
+		.model = bm ? bm->display : NULL,
+		.mac48 = box_mac,
+		.inputs = bm ? bm->in_ch : 0,
+		.capture_node = capture,
+	};
+	reac_node_caps_compose(bm ? &box : NULL, out, cap);
+}
+
 /* MAIN LOOP: stamp reac.link-state / reac.box-model / reac.box-width (task
  * #154's stagebox-badge need) from the pacer's cross-thread-safe snapshot,
  * re-advertising via pw_filter_update_properties only when something actually
@@ -1285,11 +1305,15 @@ static void sink_publish_link_props(struct reac_sink_node *n)
 	else
 		snprintf(ha_base, sizeof ha_base, "%s", REAC_BOX_SOURCE_NONE);
 
+	char caps[REAC_NODE_CAPS_MAX];
+	sink_caps_document(n, bm, box_mac, caps, sizeof caps);
+
 	if (n->stream) {
 		struct pw_properties *props = pw_properties_new(
 			REAC_PROP_BOX_SOURCE,      bm ? REAC_BOX_SOURCE_WIRE : REAC_BOX_SOURCE_NONE,
 			REAC_PROP_HEADAMP_CHANNELS, ha_channels,
 			REAC_PROP_HEADAMP_BASE,    ha_base,
+			REAC_PROP_NODE_CAPS,       caps,
 			NULL);
 		if (props) {
 			/* Link state, model, width, reac.box.mac and the identity page
@@ -1311,6 +1335,7 @@ static void sink_publish_link_props(struct reac_sink_node *n)
 			REAC_PROP_BOX_SOURCE,      bm ? REAC_BOX_SOURCE_WIRE : REAC_BOX_SOURCE_NONE,
 			REAC_PROP_HEADAMP_CHANNELS, ha_channels,
 			REAC_PROP_HEADAMP_BASE,    ha_base,
+			REAC_PROP_NODE_CAPS,       caps,
 			NULL);
 		if (props) {
 			sink_door_update(n, &props->dict);
