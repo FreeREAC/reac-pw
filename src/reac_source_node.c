@@ -8,6 +8,7 @@
 #include "reac_pace_trim.h"    /* a master holds its rings with its own pace (#160) */
 #include "reac_graph_driver.h" /* naming a driver whose clock has no name (#159) */
 #include "reac_node_graph.h"   /* the shared is-it-on-the-graph reading */
+#include "reac_node_caps.h"    /* the one spelling of this node's name */
 #include "reac_rt_planes.h"   /* what the RT callback may trust about a buffer */
 #include "reac_sink_format.h"  /* the shared Format pod builder + renegotiate decision
                                  * ("one wire, one rate" — see
@@ -573,10 +574,7 @@ struct reac_source_node *reac_source_node_new(struct pw_loop *loop,
 	/* Per-instance node name so one master per REAC VLAN/segment coexists. Kept on the
 	 * node so its own failures can name themselves (on_state_changed). */
 	char *nodename = n->nodename;
-	if (inst && *inst)
-		snprintf(n->nodename, sizeof n->nodename, "reac-capture.%s", inst);
-	else
-		snprintf(n->nodename, sizeof n->nodename, "reac-capture");
+	reac_capture_node_name(inst, n->nodename, sizeof n->nodename);
 	char desc[128];
 	if (label && *label)
 		snprintf(desc, sizeof desc, "%s — %d ch (REAC box inputs)", label, n->channels);

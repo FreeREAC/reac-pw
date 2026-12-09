@@ -191,6 +191,7 @@ reac_pw_src = [
   'src/reac_sink_node.c',
   'src/reac_knock_credit.c',
   'src/reac_box_row.c',
+  'src/reac_node_caps.c',
   'src/reac_lat.c',
   'src/reac_gain.c',
   'src/reac_qdisc.c',
@@ -285,7 +286,7 @@ rt_plane_objs_common = [
   'src/reac_empty_master.c', 'src/reac_node_recover.c', 'src/reac_headamp_prop.c',
   'src/reac_headamp_state.c', 'src/reac_rate_cfg.c', 'src/reac_role_cfg.c',
   'src/reac_sink_format.c', 'src/reac_node_ensure.c', 'src/reac_node_graph.c',
-  'src/reac_knock_credit.c', 'src/reac_box_row.c', 'src/reac_lat.c', 'src/reac_gain.c',
+  'src/reac_knock_credit.c', 'src/reac_box_row.c', 'src/reac_node_caps.c', 'src/reac_lat.c', 'src/reac_gain.c',
   'src/reac_qdisc.c', 'src/reac_link_alias.c', 'src/reac_served_mark.c',
   'src/reac_link_budget.c', 'src/reac_declared_vlan.c', 'src/reac_segconf.c',
   'src/reac_roster.c', 'src/reac_roster_node.c', 'src/reac_launch_report.c', 'src/reac_phc.c',
@@ -1881,6 +1882,15 @@ headamp_state_test = executable('test_reac_headamp_state',
   include_directories : src_inc,
   dependencies : [libreac_dep, libreac_transport_dep, threads_dep, m_dep, spa_dep])
 test('reac_headamp_state', headamp_state_test)
+
+# --- unit test: the enrolled box's omx.caps document, read back by spa_json --------
+# FreeREAC/reac-pw#27 (spec 2026-10-17-uniform-node-capabilities §4b, §8a step 3): the
+# console reads the box's preamps from this one property; every field is asserted by value.
+node_caps_test = executable('test_reac_node_caps',
+  ['tests/test_reac_node_caps.c', 'src/reac_node_caps.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, spa_dep, m_dep])
+test('reac_node_caps', node_caps_test)
 
 # --- unit test: the LIVE head-amp control handoff (#203) -----------------------
 # The lock-free SPSC command ring + drain that carries a per-channel change from
