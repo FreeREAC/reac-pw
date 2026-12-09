@@ -3,7 +3,7 @@
 Name:           reac-pw
 # meson.build's project version is the same number; a release tag is v<Version>.
 Version:        1.0.45
-Release:        1%{?dist}
+Release:        %{?omx_build}%{!?omx_build:1}%{?dist}
 Summary:        PipeWire-native Roland REAC endpoint (RX source + TX sink + stagebox FSM)
 
 License:        GPL-3.0-or-later
