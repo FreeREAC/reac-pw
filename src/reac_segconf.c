@@ -137,6 +137,23 @@ static struct reac_segconf_trunk *trunk_get(struct reac_segconf *c, const char *
 	return t;
 }
 
+/* The port section for `name`, creating it if the table has room; NULL when it is full, and
+ * the caller names the section it did not read. */
+static struct reac_segconf_port *port_get(struct reac_segconf *c, const char *name, int *is_new)
+{
+	*is_new = 0;
+	for (int i = 0; i < c->n_ports; i++)
+		if (strcmp(c->port[i].name, name) == 0)
+			return &c->port[i];
+	if (c->n_ports >= REAC_SEGCONF_PORTS)
+		return NULL;
+	struct reac_segconf_port *t = &c->port[c->n_ports++];
+	memset(t, 0, sizeof *t);
+	snprintf(t->name, sizeof t->name, "%s", name);
+	*is_new = 1;
+	return t;
+}
+
 /* `vlans = 11 12, 13`: ids separated by blanks or commas, each 1..4094, none twice, at most
  * REAC_SEGCONF_TRUNK_VIDS. READ WHOLE OR REFUSED WHOLE: a list with one bad id in it is a
  * list the operator did not mean, and serving the ids around the typo would mint a trunk
@@ -193,6 +210,7 @@ int reac_segconf_parse_file(struct reac_segconf *c, const char *text, const char
 		return c->n;
 	struct reac_segconf_seg *cur = NULL;
 	struct reac_segconf_trunk *curt = NULL;   /* a [trunk] section; cur is then NULL */
+	struct reac_segconf_port *curp = NULL;    /* a [port] section; both are then NULL */
 	char cur_name[IFNAMSIZ] = "";
 	const char *p = text;
 	int lineno = 0;
@@ -212,7 +230,7 @@ int reac_segconf_parse_file(struct reac_segconf *c, const char *text, const char
 		if (len >= sizeof buf) {
 			size_t lead = strspn(at, " \t\r");
 			if (lead < len && at[lead] == '[') {
-				cur = NULL; curt = NULL;
+				cur = NULL; curt = NULL; curp = NULL;
 			}
 			refuse(c, lineno, "line is longer than %zu bytes and was NOT read",
 			       sizeof buf - 1);
@@ -230,6 +248,7 @@ int reac_segconf_parse_file(struct reac_segconf *c, const char *text, const char
 			char *close = strchr(line, ']');
 			cur = NULL;
 			curt = NULL;
+			curp = NULL;
 			if (!close) {
 				refuse(c, lineno, "section is not closed: '%s'", line);
 				continue;
@@ -279,12 +298,48 @@ int reac_segconf_parse_file(struct reac_segconf *c, const char *text, const char
 				snprintf(cur_name, sizeof cur_name, "%s", name);
 				continue;
 			}
+			/* `[port <nic>]` (arbitration spec §2d): the cable, every VLAN on it. */
+			if (strncasecmp(body, "port", 4) == 0 &&
+			    (body[4] == ' ' || body[4] == '\t' || body[4] == '\0')) {
+				char *name = trim(body + 4);
+				char parent[IFNAMSIZ];
+				uint16_t vid = 0;
+				if (!*name) {
+					refuse(c, lineno, "[port] names no interface");
+					continue;
+				}
+				if (strlen(name) >= IFNAMSIZ) {
+					refuse(c, lineno, "[port %s] is longer than an interface name "
+					       "can be (%d)", name, IFNAMSIZ - 1);
+					continue;
+				}
+				/* A VLAN IS NOT A PORT. Taking it would silence one VLAN and leave
+				 * the operator sure the cable is silent. */
+				if (reac_declared_vlan_split(name, parent, sizeof parent, &vid)) {
+					refuse(c, lineno, "[port %s] is a VLAN: the setting covers the "
+					       "whole port, write [port %s]", name, parent);
+					continue;
+				}
+				int is_new = 0;
+				curp = port_get(c, name, &is_new);
+				if (!curp) {
+					refuse(c, lineno, "[port %s] is past the %d-port bound and was "
+					       "NOT read", name, REAC_SEGCONF_PORTS);
+					continue;
+				}
+				if (!is_new && curp->seen_gen == c->gen)
+					refuse(c, lineno, "[port %s] appears more than once in this "
+					       "file; the keys are merged", name);
+				curp->seen_gen = c->gen;
+				snprintf(cur_name, sizeof cur_name, "%s", name);
+				continue;
+			}
 			/* `[segment <name>]`. The keyword is case-insensitive; the NAME is
 			 * not, because the kernel compares interface names byte for byte. */
 			if (strncasecmp(body, "segment", 7) != 0 ||
 			    (body[7] != ' ' && body[7] != '\t')) {
-				refuse(c, lineno, "unknown section [%s] — only [segment <name>] "
-				       "and [trunk <name>] are understood", body);
+				refuse(c, lineno, "unknown section [%s] — only [segment <name>], "
+				       "[trunk <name>] and [port <name>] are understood", body);
 				continue;
 			}
 			char *name = trim(body + 7);
@@ -347,9 +402,24 @@ int reac_segconf_parse_file(struct reac_segconf *c, const char *text, const char
 			snprintf(curt->vlans_file, sizeof curt->vlans_file, "%s", c->reading);
 			continue;
 		}
+		if (curp) {
+			int b;
+			if (strcasecmp(key, "listener") != 0) {
+				refuse(c, lineno, "[port %s] has no key '%s' — listener", cur_name, key);
+				continue;
+			}
+			if (parse_bool(val, &b) != 0) {
+				refuse(c, lineno, "[port %s] listener = '%s' is not yes|no", cur_name, val);
+				continue;
+			}
+			curp->listener = b;
+			curp->listener_set = 1;
+			snprintf(curp->file, sizeof curp->file, "%s", c->reading);
+			continue;
+		}
 		if (!cur) {
-			refuse(c, lineno, "'%s' is outside any [segment <name>] or [trunk <name>] "
-			       "section", key);
+			refuse(c, lineno, "'%s' is outside any [segment <name>], [trunk <name>] or "
+			       "[port <name>] section", key);
 			continue;
 		}
 		if (!strcasecmp(key, "role")) {
@@ -740,4 +810,12 @@ int reac_segconf_trunk_vlans(const struct reac_segconf *c, struct reac_declared_
 		}
 	}
 	return added;
+}
+
+enum reac_port_setting reac_segconf_port_setting(const struct reac_segconf *c, const char *name)
+{
+	for (int i = 0; c && name && i < c->n_ports; i++)
+		if (strcmp(c->port[i].name, name) == 0 && c->port[i].listener_set)
+			return c->port[i].listener ? REAC_PORT_LISTENER : REAC_PORT_FREE;
+	return REAC_PORT_AUTO;
 }

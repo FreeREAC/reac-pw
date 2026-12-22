@@ -201,6 +201,7 @@ reac_pw_src = [
   'src/reac_link_budget.c',
   'src/reac_declared_vlan.c',
   'src/reac_segconf.c',
+  'src/reac_port_policy.c',
   'src/reac_roster.c',
   'src/reac_roster_node.c',
   'src/reac_own_macs.c',
@@ -653,6 +654,13 @@ segconf_test = executable('test_reac_segconf',
   include_directories : src_inc,
   dependencies : [libreac_dep, libreac_transport_dep])
 test('reac_segconf', segconf_test)
+
+# --- unit test: what a master heard on a port does to the port (arbitration spec §2d) ----
+port_policy_test = executable('test_reac_port_policy',
+  ['tests/test_reac_port_policy.c', 'src/reac_port_policy.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep])
+test('reac_port_policy', port_policy_test)
 
 # --- unit test: the ROSTER's prop grammar and its DELTA ------------------------
 # The second amendment took the zero-port node off the graph and NAMED what it cost: an

@@ -43,6 +43,7 @@
 #include <stdint.h>
 
 #include <reac/reac_role.h>
+#include "reac_port_policy.h"
 #include <reac/transport/reac_topo.h>   /* the trunk bounds a declared list is held to */
 
 /* Segments the file may name. Two trunks' worth at reac_topo's own per-parent bound, the
@@ -145,6 +146,19 @@ struct reac_segconf_trunk {
 	unsigned seen_gen;
 };
 
+/* ONE PHYSICAL PORT, `[port <nic>]` (openmixer arbitration spec §2d, 2026-12-22). One key,
+ * `listener = yes|no`: yes makes the port and every VLAN on it a Listener, no releases it,
+ * and no section means `auto`. A VLAN is refused by name: the setting covers the cable. */
+#define REAC_SEGCONF_PORTS 16
+
+struct reac_segconf_port {
+	char name[IFNAMSIZ];
+	int  listener;               /* meaningful only when listener_set */
+	int  listener_set;
+	char file[REAC_SEGCONF_FILE_LEN];
+	unsigned seen_gen;
+};
+
 /* What a file looked like when it was read, for reac_segconf_refresh. NANOSECOND mtime:
  * a seconds-resolution stamp cannot see a drop-in rewritten twice in one second, which is
  * exactly what a console writing its file does. */
@@ -161,6 +175,8 @@ struct reac_segconf {
 	struct reac_segconf_trunk trunk[REAC_SEGCONF_TRUNKS];
 	int n_trunks;
 	unsigned trunks_overflow;    /* trunk sections past REAC_SEGCONF_TRUNKS */
+	struct reac_segconf_port port[REAC_SEGCONF_PORTS];
+	int n_ports;
 	int present;                 /* the file existed and was readable */
 	char path[512];              /* where we looked, printed whether or not it was there */
 	char refusal[REAC_SEGCONF_REFUSALS][REAC_SEGCONF_REFUSAL_LEN];
@@ -281,5 +297,9 @@ const struct reac_segconf_trunk *reac_segconf_trunk_find(const struct reac_segco
  * table filled. */
 int reac_segconf_trunk_vlans(const struct reac_segconf *c, struct reac_declared_vlan *tab,
                              int max, int *n);
+
+/* WHAT THE OPERATOR SET FOR THIS PHYSICAL PORT: `auto` when no file says. `name` is the
+ * port's own name; a caller holding a VLAN netdev asks for its parent. */
+enum reac_port_setting reac_segconf_port_setting(const struct reac_segconf *c, const char *name);
 
 #endif /* REAC_SEGCONF_H */

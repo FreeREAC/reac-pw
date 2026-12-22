@@ -12,8 +12,8 @@
 #     CAP_NET_ADMIN, named in a refusal with the `ip link` line that would fix it);
 #   * an interface that appears or disappears while the daemon runs adds or removes its
 #     segment with no restart;
-#   * and every segment's ROLE is `auto`: a box mastering the wire is slave-joined, a desk
-#     mastering it is tapped, a silent wire is listened to and knocked on by a bounded,
+#   * and every segment's ROLE is `auto`: a master heard makes the port a LISTENER,
+#     which sends nothing ([port] below), a silent wire is listened to and knocked on by a bounded,
 #     backed-off plan (docs/KNOCK.md) and mastered once a box answers. A trunk parent stops
 #     knocking when its VLANs carry REAC and is never a segment, so a trunk NIC needs no
 #     `ignore = yes` here.
@@ -83,6 +83,25 @@
 # switches that one VLAN off (an ignored VLAN is not minted).
 #[trunk enp131s0]
 #vlans = 11 12 13 14
+
+# ============================================================================
+# [port <nic>] — ONE PHYSICAL PORT, EVERY VLAN ON IT (openmixer arbitration spec §2d).
+# ============================================================================
+# After every link-up the port listens for 3 s before anything leaves it. A foreign master
+# heard, untagged or on any VLAN, makes it a LISTENER: every segment on it is served as a
+# tap and the kernel drops every frame any program tries to send there. It stays one when
+# the master leaves and across a replug, a restart and a reboot. The one key:
+#
+#   listener = yes    a Listener always, whatever a segment's role says
+#   listener = no     released: it still listens first, then the roles decide, so `auto`
+#                     may join a master, which TRANSMITS
+#   (no section)      auto: a Listener once a master is heard
+#
+# The name is the port's own (`enp131s0`, never `enp131s0.11`). A segment pinned `slave`
+# or `box` has already been told to join, so a master heard there does not silence the port
+# unless `listener = yes` says so.
+#[port enp131s0]
+#listener = yes
 
 # ============================================================================
 # DROP-INS — ~/.config/reac-pw/reac-pw.conf.d/*.conf
