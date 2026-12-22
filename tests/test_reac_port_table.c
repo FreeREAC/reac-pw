@@ -458,6 +458,15 @@ static void faults(void)
 	run(2000);
 	IS("state", "vlan-listener");
 	IS("fault", "pinned-master");
+
+	/* Two masters on two VLANs, the second where we were driving: the row names that one. */
+	d->master.vid = 11;
+	d->master.mac[5] = 0x04;
+	doing.driving = 1;
+	run(1000);
+	IS("fault", "second-master");
+	IS("master", "00:40:ab:c9:cc:04");
+	IS("vlan", "11");
 }
 
 /* Every port there is room for, published and committed. */
