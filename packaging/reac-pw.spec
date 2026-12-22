@@ -45,6 +45,8 @@ BuildRequires:  systemd-rpm-macros
 Requires:       pipewire
 # `ip` for reac-pw-nm-unmanaged (link up, link monitor).
 Requires:       iproute
+# tc, for reac-pw-listener: a Listener port's kernel drop at boot and on a replug.
+Requires:       iproute-tc
 # phc2sys, for reac-pw-phc2sys@.service: the hardware launch needs it, audio does not.
 Recommends:     linuxptp
 # THE FLOOR TIES THE INSTALL TO ITS LIBRARY. rpm generates libreac.so.1()(64bit) from the link,
@@ -146,6 +148,12 @@ install -D -m0644 packaging/reac-pw.1 %{buildroot}%{_mandir}/man1/reac-pw.1
 install -D -m0755 packaging/reac-pw-nm-unmanaged.sh %{buildroot}%{_prefix}/lib/reac-pw/reac-pw-nm-unmanaged
 install -D -m0644 packaging/reac-pw-nm-unmanaged.service %{buildroot}%{_unitdir}/reac-pw-nm-unmanaged.service
 install -D -m0644 packaging/90-reac-pw-nm-unmanaged.preset %{buildroot}%{_presetdir}/90-reac-pw-nm-unmanaged.preset
+# A LISTENER PORT SENDS NOTHING AFTER A REBOOT OR A REPLUG EITHER: the root half of the
+# kernel drop the daemon installs (the script's header).
+install -D -m0755 packaging/reac-pw-listener.sh %{buildroot}%{_prefix}/lib/reac-pw/reac-pw-listener
+install -D -m0644 packaging/reac-pw-listener.service %{buildroot}%{_unitdir}/reac-pw-listener.service
+install -D -m0644 packaging/90-reac-pw-listener.preset %{buildroot}%{_presetdir}/90-reac-pw-listener.preset
+install -D -m0644 packaging/70-reac-pw-listener.rules %{buildroot}%{_udevrulesdir}/70-reac-pw-listener.rules
 # THE HARDWARE LAUNCH'S CLOCK (reac-pw#98): a template, enabled per NIC by whoever owns the
 # rig (`systemctl enable --now reac-pw-phc2sys@reac0`), never by a preset: only the operator
 # knows whether ptp4l (AES67) owns that NIC's PHC instead.
@@ -198,9 +206,16 @@ meson test -C _build --no-suite load --suite netns --num-processes 1
 %dir %{_prefix}/lib/reac-pw
 %{_prefix}/lib/reac-pw/reac-pw-nm-unmanaged
 %{_unitdir}/reac-pw-nm-unmanaged.service
+%{_prefix}/lib/reac-pw/reac-pw-listener
+%{_unitdir}/reac-pw-listener.service
+%{_presetdir}/90-reac-pw-listener.preset
+%{_udevrulesdir}/70-reac-pw-listener.rules
 %{_unitdir}/reac-pw-phc2sys@.service
 %{_prefix}/lib/reac-pw/reac-pw-phc2sys-check
 %{_presetdir}/90-reac-pw-nm-unmanaged.preset
+# Generated at run time by reac-pw-listener; owned here for the same reason as the next.
+%dir %{_sysconfdir}/reac-pw
+%ghost %config(missingok,noreplace) %{_sysconfdir}/reac-pw/listeners
 # Generated at run time by reac-pw-nm-unmanaged; owned here so removing the package
 # removes it.
 %ghost %config(missingok,noreplace) %{_sysconfdir}/NetworkManager/conf.d/90-reac-pw.conf
@@ -215,7 +230,7 @@ meson test -C _build --no-suite load --suite netns --num-processes 1
 
 %post
 # The root service is a SYSTEM unit: its preset enables it on a fresh install.
-%systemd_post reac-pw-nm-unmanaged.service
+%systemd_post reac-pw-nm-unmanaged.service reac-pw-listener.service
 # NO %%systemd_user_post, SINCE 1.0.19. That macro expands to
 # `systemd-update-helper install-user-units reac-pw.service`, which runs
 # `systemctl --no-reload preset --global reac-pw.service` -- `--global`, not scoped to
@@ -245,23 +260,27 @@ meson test -C _build --no-suite load --suite netns --num-processes 1
 # The decision lives in the helper so it is tested without an rpm transaction
 # (tests/safe-enable-selects-one-user.sh); `|| :` because a helper never fails an install.
 %{_libexecdir}/reac-pw/reac-pw-safe-enable.sh || :
-# Start the NetworkManager guard once it is enabled (a fresh install); an upgrade
-# restarts it from %%postun.
-if systemctl is-enabled --quiet reac-pw-nm-unmanaged.service 2>/dev/null; then
-    systemctl start reac-pw-nm-unmanaged.service >/dev/null 2>&1 || :
-fi
+# Start the two root services once they are enabled (a fresh install); an upgrade
+# restarts them from %%postun.
+for u in reac-pw-listener reac-pw-nm-unmanaged; do
+    if systemctl is-enabled --quiet $u.service 2>/dev/null; then
+        systemctl start $u.service >/dev/null 2>&1 || :
+    fi
+done
 
 %preun
 %systemd_user_preun reac-pw.service
-%systemd_preun reac-pw-nm-unmanaged.service
-# On removal, hand every REAC interface back to NetworkManager before the script goes.
+%systemd_preun reac-pw-nm-unmanaged.service reac-pw-listener.service
+# On removal, take every Listener's drop off and hand every REAC interface back to
+# NetworkManager before the scripts go.
 if [ $1 -eq 0 ]; then
+    %{_prefix}/lib/reac-pw/reac-pw-listener --remove || :
     %{_prefix}/lib/reac-pw/reac-pw-nm-unmanaged --remove || :
 fi
 
 %postun
 %systemd_user_postun reac-pw.service
-%systemd_postun_with_restart reac-pw-nm-unmanaged.service
+%systemd_postun_with_restart reac-pw-nm-unmanaged.service reac-pw-listener.service
 
 %changelog
 * Sat Nov 21 2026 Pau Aliagas <linuxnow@gmail.com> - 1.0.45-1

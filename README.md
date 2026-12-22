@@ -148,14 +148,47 @@ With no flags at all — the packaged shape — reac-pw works the rig out for it
 every linked Ethernet interface is sniffed, the first REAC frame heard makes it a
 segment, every VLAN sub-interface is an interface like any other, a tagged VLAN id
 with no sub-interface is created or named in a refusal, and every segment's ROLE is
-`auto`: a box mastering the wire is slave-joined, a desk mastering it is tapped, and a
+`auto`: a master on the wire makes the port a Listener, which sends nothing (next), and a
 silent wire is listened to and KNOCKED on, never flooded (below). Nothing in the
 environment can change a role.
+
+### A port with somebody else's master on it sends nothing
+
+After every link-up a port listens for 3 s, untagged and on every VLAN, before reac-pw
+sends anything on it. A REAC master heard there, a desk or a box switched to master, makes
+the port a **Listener**: what is on the wire is served as a tap, and the kernel drops every
+frame any program tries to send on that port or on a VLAN of it. It stays a Listener when
+the master leaves, and across a replug, a restart and a reboot, until you release it.
+
+```
+[port enp131s0]
+listener = no      # released: listen first, then the roles decide; joining a master TRANSMITS
+#listener = yes    # a Listener always, whatever a role says
+```
+
+A segment you pinned `slave` or `box` has been told to join, so a master heard there does
+not silence its port. If a second master appears where reac-pw is already the master, it
+stops and the port becomes a Listener.
+
+The `reac-pw` node carries `reac.port.<i>.*` for every port: its setting and state, whose
+master it is, whether the drop is in the kernel (`block`), how many frames left the port
+since it went silent (`sent`, from the kernel's counter, 0 on a silent port) and how many
+were dropped. `fault` is `none`, or says what is wrong.
+
+- **The machine's own network port** is not cut off: reac-pw is silent there, other programs
+  are not, and `fault` says so. Only `listener = yes` puts the drop on it.
+- **`reac-pw-listener`**, a small system service with a udev rule, puts the drop back at boot
+  and on a replug, before the link comes up. It reads which ports from the alias reac-pw
+  writes on them and keeps them in `/etc/reac-pw/listeners`.
+- **Not covered:** a program that sends with `PACKET_QDISC_BYPASS` goes round the drop. `sent`
+  counts its frames and `fault` reports them.
+- `--live` runs are told their role on the command line and do not listen first; only
+  `listener = yes` refuses them.
 
 ### A silent wire: listen, then knock
 
 A master never pours its stream onto a wire, for as long as the daemon runs, to find out
-whether a box is there. A wire that carries no REAC frame for 500 ms has no master on it,
+whether a box is there. Once the port has listened (above), a wire that carries no REAC frame for 500 ms has no master on it,
 and a cold stagebox on it says nothing until a master speaks. So the daemon KNOCKS
 ([docs/KNOCK.md](docs/KNOCK.md) has the numbers and every citation):
 

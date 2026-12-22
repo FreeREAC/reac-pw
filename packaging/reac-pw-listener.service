@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
+#
+# The root half of the Listener port (the script's own header says why). It runs before
+# anything configures a network, and before the service that brings the REAC links up, so a
+# Listener port has its drop before its link.
+[Unit]
+Description=Keep Listener ports silent across a reboot or a replug
+Documentation=https://github.com/FreeREAC/reac-pw
+Wants=network-pre.target
+Before=network-pre.target NetworkManager.service reac-pw-nm-unmanaged.service
+
+[Service]
+Type=simple
+# Not `-` prefixed on purpose: a port that could not be silenced is a failed unit.
+ExecStartPre=/usr/lib/reac-pw/reac-pw-listener --apply
+ExecStart=/usr/lib/reac-pw/reac-pw-listener --watch
+Restart=always
+RestartSec=2
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
