@@ -8,7 +8,7 @@ discovery) are libreac's to fuzz, and its harnesses do: no harness here drives t
 
 | harness | reader | what it parses |
 |---|---|---|
-| `fuzz_segconf` | `src/reac_segconf.c`, `src/reac_declared_vlan.c` | `reac-pw.conf` and its drop-ins, and the VLAN segments they declare |
+| `fuzz_segconf` | `src/reac_segconf.c`, `src/reac_declared_vlan.c` | `reac-pw.conf` and its drop-ins: the VLAN segments, trunks and ports they declare |
 | `fuzz_pin` | `src/reac_box_pin.c` | the `--box MODEL[:LABEL]` pin |
 | `fuzz_headamp` | `src/reac_headamp_prop.c` | the `reac.headamp.<ch>.<param>` cells of a Props write |
 | `fuzz_rate` | `src/reac_rate_cfg.c` | the `reac.cfg.rate` Props write and the decision on it |

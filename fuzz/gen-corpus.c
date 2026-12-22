@@ -966,6 +966,55 @@ static void gen_segconf(void)
 		const char *const t[] = { "[trunk eth0]\nvlans = 1 2 3\n[segment eth0.2]\n" };
 		segc("trunk-full", 2, 1, 1, l, t);
 	}
+	/* THE PHYSICAL PORT'S SETTING (openmixer arbitration spec 2d): the sections an operator
+	 * writes, the key's every refusal, the headers' every refusal, the bound, and a drop-in
+	 * giving way to the hand-written file */
+	seg1("port-list", 8,
+	     "[port enp131s0]\n"
+	     "listener = yes   ; the venue's desk is the master\n"
+	     "[port enp2s0]\n"
+	     "LISTENER = \"No\"\n"
+	     "[port eth1]\n"
+	     "[port eth2]\n"
+	     "listener = perhaps\n"
+	     "role = tap\n"
+	     "listener\n"
+	     "[segment enp131s0.11]\n"
+	     "listener = yes\n"
+	     "role = tap\n");
+	seg1("port-headers", 8,
+	     "[port]\n"
+	     "listener = yes\n"
+	     "[port abcdefghijklmnop]\n"
+	     "[port abcdefghijklmno]\n"
+	     "listener = 1\n"
+	     "[port eth0.11]\n"
+	     "listener = yes\n"
+	     "[port eth0.0]\n"
+	     "[PORT eth0]\n"
+	     "listener = true\n"
+	     "[port ETH0]\n"
+	     "listener = 0\n"
+	     "[port eth0]\n"
+	     "listener = false\n"
+	     "[portx eth3]\n"
+	     "[port\teth4]\n"
+	     "listener = TRUE\n");
+	n = 0;
+	for (int i = 0; i < 17; i++)
+		n += (size_t)snprintf(big + n, sizeof big - n, "[port p%d]\nlistener = yes\n", i);
+	seg1("port-seventeen", 8, big);
+	{
+		const unsigned l[] = { 50, 0 };
+		const char *const t[] = {
+			"[port eth0]\nlistener = yes\n[port eth9]\nlistener = yes\n[port eth7]\n",
+			"[port eth0]\nlistener = no\n[port eth7]\nlistener = yes\n",
+		};
+		segc("port-overrides", 8, 0, 2, l, t);
+	}
+	n = (size_t)snprintf(big, sizeof big, "[port e0]\nlistener = yes\n[port e1%*s]\n"
+	                     "listener = no\n", 520, "x");
+	seg1("port-long-header", 8, big);
 	/* the CI crash of 2026-11-16 (fuzz-findings segconf-crash-e7e15674cd7b): a trunk named after the harness's own
 	 * absent-name probe, which read a trunk the file had declared; kept as the fuzzer wrote it, the bytes outside
 	 * ASCII included */
