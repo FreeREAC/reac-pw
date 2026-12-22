@@ -3789,8 +3789,10 @@ static void hearing_serve(struct hearing *h, const char *name, const struct reac
 	/* A SEGMENT IS A REAC WIRE, AND THE HOST IS TOLD SO ON THE INTERFACE ITSELF: the
 	 * packaged root service turns the mark into NetworkManager's unmanaged-devices, so
 	 * nothing re-addresses this link every time the wake ladder bounces it. A vacant
-	 * door has heard nothing and runs nothing, so it says nothing about the wire. */
-	if (!L->cfg.door_vacant)
+	 * door has heard nothing and runs nothing, so it says nothing about the wire. The
+	 * machine's own network port, left open though it is a Listener, stays the host's:
+	 * the mark would take the machine's network down (arbitration spec §2d). */
+	if (!L->cfg.door_vacant && !reac_ptab_hosts_own(&g_ports, name))
 		reac_served_mark(&h->marks, name);
 	if (L->cfg.door_vacant)
 		/* NOT "segment up" either: nothing is running here and nothing was refused.

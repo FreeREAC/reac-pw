@@ -280,16 +280,17 @@ PPID2=$!
 sleep 3
 
 # The hearing end: no flags, an EMPTY home — nothing declares an interface.
+free_ports "$CONF" hear0 pin0 boxm0 pinm0 cold0 cold1 venue0 trunk0 trunk1
 HOME="$CONF" REAC_DEBUG=1 "$BIN" >"$LOG" 2>&1 &
 PID=$!
-sleep 4
+sleep 7
 kill -0 $PID 2>/dev/null || {
 	echo "hearing daemon never got running"; tail -3 "$LOG"; exit 1
 }
 grep -q "hearing: .* Ethernet interface" "$LOG" || { echo "FAIL: no hearing banner"; cat "$LOG"; exit 1; }
 grep -q "\[hear0\] listening — role auto (autodetected)" "$LOG" || { echo "FAIL: hear0 not sniffed, or its role did not resolve to auto"; cat "$LOG"; exit 1; }
-grep -qE "S_SEGMENT_HEARD.*\[hear0\]" "$LOG" || { echo "FAIL: master on the peer never heard"; cat "$LOG"; tail -5 "$PEER"; exit 1; }
-grep -qE "S_SEGMENT_UP.*\[hear0\]" "$LOG" || { echo "FAIL: heard but not served"; cat "$LOG"; exit 1; }
+wait_for "S_SEGMENT_HEARD.*\[hear0\]" 10 || { echo "FAIL: master on the peer never heard"; cat "$LOG"; tail -5 "$PEER"; exit 1; }
+wait_for "S_SEGMENT_UP.*\[hear0\]" 10 || { echo "FAIL: heard but not served"; cat "$LOG"; exit 1; }
 # AND IT WAS NEVER TAKEN. A wire with a master on it is not silent, so the masterless
 # licence must never have been granted here. This is an ABSENCE claim and it gets its
 # positive control at the end of the file, where the same string is REQUIRED to have
@@ -485,7 +486,8 @@ kill -TERM $BOXPID 2>/dev/null; wait $BOXPID 2>/dev/null
 # exactly: nothing on the far end says anything, ever, until a master announces to it, so
 # a pinned master that waits for a classifying frame waits forever. Here the peer is a
 # bare veth end -- no daemon, no box, not one byte -- and the assertion is that OUR
-# announce is on the wire within 2 s of LINK. The peer's capture is what proves it left
+# announce is on the wire within 2 s of the listening window (3 s after LINK, a pinned master
+# included: arbitration spec §2d) with nobody having spoken. The peer's capture is what proves it left
 # this host; a journal line would only prove we decided to.
 mkdir -p "$CONF/.config/reac-pw"
 printf '[segment pin0]\nrole = master\n' >> "$CONF/.config/reac-pw/reac-pw.conf"
@@ -493,9 +495,9 @@ up_pair pin0 pbox0
 $in_peer python3 "$RT/sniff.py" pbox0 "$RT/pin0.cnt" & SNIFF1=$!
 wait_for "\[pin0\] listening — role master (reac-pw.conf): driving on link" 10 || {
 	echo "FAIL: a pinned master did not say it was driving on link"; tail -20 "$LOG"; exit 1; }
-for i in $(seq 20); do [ "$(seen x "$RT/pin0.cnt" "")" -gt 0 ] && break; sleep 0.1; done
+for i in $(seq 50); do [ "$(seen x "$RT/pin0.cnt" "")" -gt 0 ] && break; sleep 0.1; done
 [ "$(seen x "$RT/pin0.cnt" "")" -gt 0 ] || {
-	echo "FAIL: a pinned master on a silent wire put NOTHING on that wire within 2 s of"
+	echo "FAIL: a pinned master on a silent wire put NOTHING on that wire within 5 s of"
 	echo "      link -- which is the 2026-09-08 outage: it is waiting to be spoken to by"
 	echo "      a box that cannot speak first."; tail -20 "$LOG"; exit 1; }
 # ...and the box that could not have spoken first now answers, and establishes.
@@ -969,26 +971,24 @@ down_pair boxm0 mbox0
 # and the operator read "not detected". What the switch position still costs is the head-amp,
 # and saying so is the console's job.
 #
-# THE PIN STILL DRIVES FIRST, and that is not a defect to test around. A pinned master is
-# served on LINK with no frame waited for, because a cold stagebox in slave mode transmits
-# nothing until a master announces to it (the 2026-09-08 outage). So the daemon cannot know
-# a box is mastering this wire until it has listened, and its own engine -- which classifies
-# every frame on that wire -- is what tells it, about a second later. The phase asserts the
-# END STATE: the segment comes down as a master and goes back up as that box's slave, at the
-# box's own width, carrying the box's identity.
+# THE PIN LISTENS FIRST. The port hears for 3 s after LINK before anything of ours sends
+# (arbitration spec §2d), so a box already mastering this wire is found before we drive it,
+# and the segment comes up straight as that box's slave, at the box's own width, carrying the
+# box's identity. Until 2026-12-22 the pin drove at once and was taken down again a second
+# later: two masters on one wire for that second.
 printf '[segment pinm0]\nrole = master\n' >> "$CONF/.config/reac-pw/reac-pw.conf"
 $in_peer "$FAKE" mbox1 "$BOXMAC" "$FACT_BOX_S0808_IN" 2000 >"$RT/boxm1.log" 2>&1 &
 FAKEPID2=$!
 sleep 0.5
 up_pair pinm0 mbox1
 $in_peer python3 "$RT/sniff.py" mbox1 "$RT/pinm0.cnt" & SNIFF5=$!
-wait_for "\[pinm0\] reac-pw.conf \[segment pinm0\] role pins this segment MASTER and .* JOINING it as its slave" 20 || {
+wait_for "\[pinm0\] segment up (slave, enrolling with the box that masters it, pinned by reac-pw.conf)" 20 || {
 	echo "FAIL: a pinned master beside a box on M did not join it"
 	grep -n "pinm0" "$LOG" | tail -20; tail -3 "$RT/boxm1.log"
 	echo "--- conf:"; cat "$CONF/.config/reac-pw/reac-pw.env"; exit 1; }
-wait_for "\[pinm0\] segment up (slave" 20 || {
-	echo "FAIL: joined in the journal, but the segment never came back up as a slave"
-	tail -20 "$LOG"; exit 1; }
+grep -q "\[pinm0\] segment up (master" "$LOG" && {
+	echo "FAIL: the pin drove a wire that already had a master before it listened"
+	grep -n "pinm0" "$LOG" | tail -20; exit 1; }
 sleep 1.5
 RP=$(daemon_node_props $PID reac-capture.pinm0)
 [ -n "$RP" ] || { echo "FAIL: the joined wire published NO capture node at all"

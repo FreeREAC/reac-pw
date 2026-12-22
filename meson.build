@@ -1048,8 +1048,17 @@ test('reac_listener_port_sends_nothing',
   find_program('tests/listener-port-sends-nothing.sh'),
   suite : 'netns',
   is_parallel : false,
-  args : [reac_pw_exe, courtship_probe],
+  args : [reac_pw_exe, courtship_probe, files('packaging/reac-pw-listener.sh')],
   timeout : 300)
+
+# The root half on its own: the list, the drop and the mark over a replug, a release, a
+# removal and a damaged list.
+test('reac_listener_survives_a_replug',
+  find_program('tests/listener-survives-a-replug.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [files('packaging/reac-pw-listener.sh')],
+  timeout : 60)
 
 # --- REAL NETLINK: the link-owner classifier reads the netdev as it is (#46) --------------
 #

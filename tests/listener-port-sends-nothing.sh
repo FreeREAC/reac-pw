@@ -6,27 +6,29 @@
 # on its wire. Arbitration spec §2d. Counted at the far end of a veth by the kernel's own
 # receive counter, which knows nothing about who sent them, while a second program of ours
 # keeps sending on the port. The answer must be 0 from the moment the link comes up, through
-# a link flap, a daemon restart and a replug; and the same count, with the same sender, must
+# a link flap, a daemon restart, a replug and a reboot; and the same count, with the same sender, must
 # read frames once the operator releases the port, or the zero says nothing.
 set -u
 . "$(dirname "$0")/facts.sh"
-BIN="${1:?usage: $0 /path/to/reac-pw /path/to/courtship-probe}"
-CP="${2:?usage: $0 /path/to/reac-pw /path/to/courtship-probe}"
+U="usage: $0 /path/to/reac-pw /path/to/courtship-probe /path/to/reac-pw-listener.sh"
+BIN="${1:?$U}"; CP="${2:?$U}"; ROOTHALF="${3:?$U}"
 SKIP=77
 for t in unshare nsenter ip pipewire pw-cli pw-dump python3; do
 	command -v $t >/dev/null 2>&1 || { echo "SKIP: no $t"; exit $SKIP; }
 done
-unshare -r -n -p -f --mount-proc --map-root-user true 2>/dev/null || {
+unshare -r -n -m -p -f --mount-proc --map-root-user true 2>/dev/null || {
 	echo "SKIP: unprivileged user+net+pid namespaces unavailable"; exit $SKIP; }
 
-unshare -r -n -p -f --mount-proc --map-root-user bash -s -- "$BIN" "$CP" "$FACT_PKT_RATE_48K" <<'INNER'
+unshare -r -n -m -p -f --mount-proc --map-root-user bash -s -- "$BIN" "$CP" "$FACT_PKT_RATE_48K" "$ROOTHALF" <<'INNER'
 set -u
-BIN="$1"; CP="$2"; FPS="$3"
-RT=$(mktemp -d); CONF="$RT/home"; LOG="$RT/log"
+BIN="$1"; CP="$2"; FPS="$3"; ROOTHALF="$4"
+RT=$(mktemp -d); mkdir "$RT/sys"
+mount -t sysfs sysfs "$RT/sys" 2>/dev/null || { echo "SKIP: no sysfs of this namespace"; exit 77; }
+ CONF="$RT/home"; LOG="$RT/log"
 mkdir -p "$CONF/.config/reac-pw"; : >"$LOG"
 export XDG_RUNTIME_DIR="$RT" PIPEWIRE_RUNTIME_DIR="$RT" REAC_IFACES_ALLOW_VIRTUAL='*'
 unset XDG_CONFIG_HOME
-cleanup() { kill -TERM $(jobs -p) 2>/dev/null; sleep 0.3; kill -9 $(jobs -p) 2>/dev/null; rm -rf "$RT"; }
+cleanup() { kill -TERM $(jobs -p) 2>/dev/null; sleep 0.3; kill -9 $(jobs -p) 2>/dev/null; umount "$RT/sys" 2>/dev/null; rm -rf "$RT"; }
 trap cleanup EXIT
 FAIL=0
 ok()  { echo "ok   $*"; }
@@ -97,10 +99,23 @@ eq "link flap, master gone: frames that left" "$(rx)" 0
 stop; sleep 1; start; sleep 6
 eq "daemon restart: frames that left" "$(rx)" 0
 eq "state after a restart" "$(port state)" listener
+eq "master after a restart, long gone" "$(port master)" "$DESK"
 ip link del lp0; sleep 1; plug; ip link set lp0 up; sleep 7
 eq "replug: frames that left" "$(rx)" 0
 eq "state after a replug" "$(port state)" listener
 eq "sent after a replug" "$(port sent)" 0
+# A REBOOT: the port is new, the daemon is not there yet, the root half is, and the other
+# program sends from the first moment. Its list was written while the port was a Listener.
+export REACPW_LISTENER_SYSFS="$RT/sys/class/net" REACPW_LISTENER_LIST="$RT/listeners"
+REACPW_LISTENER_EVERY=1 sh "$ROOTHALF" --watch 2>"$RT/watch.log" & WPID=$!
+sleep 2; kill $WPID; wait $WPID 2>/dev/null
+grep -q "^lp0 reac-pw:listener:heard" "$RT/listeners" && ok "listed for the next boot" || bad "not listed: $(cat "$RT/listeners")"
+stop; ip link del lp0; sleep 1; plug; sh "$ROOTHALF" --apply; ip link set lp0 up; sleep 4
+eq "reboot, no daemon yet: frames that left" "$(rx)" 0
+start; sleep 5
+eq "reboot, daemon up: frames that left" "$(rx)" 0
+eq "state after a reboot" "$(port state)" listener
+eq "master after a reboot, long gone" "$(port master)" "$DESK"
 # THE READ-BACK IS A MEASUREMENT: a frame that goes round the drop is a fault.
 python3 - <<'PY'
 import socket
@@ -159,21 +174,23 @@ echo "== THE MACHINE'S OWN NETWORK PORT: no drop, and reac-pw silent by itself"
 cat >"$RT/count.py" <<'PY'
 import socket,sys
 s=socket.socket(socket.AF_PACKET,socket.SOCK_RAW,socket.htons(3)); s.bind(("far0",3))
-n=0
+n=0; out=open(sys.argv[1],"wb",0)
 while True:
     f,a=s.recvfrom(2048)
     t=f[12:14]
     if t==b"\x81\0": t=f[16:18]
     if a[2]!=4 and t in (b"\x88\x19",b"\x88\x5f"):
-        n+=1; open(sys.argv[1],"w").write(str(n))
+        n+=1; out.seek(0); out.write(b"%d" % n)   # never truncated under a reader
 PY
-reac()   { cat "$RT/n" 2>/dev/null || echo 0; }
+reac()   { local n; n=$(cat "$RT/n" 2>/dev/null); echo "${n:-0}"; }
 conf ''; plug || exit 90; ip addr add 10.9.9.1/24 dev lp0
 $peer python3 "$RT/count.py" "$RT/n" & CPID=$!
 start; ip link set lp0 up; sleep 0.5; master far0; sleep 7
 eq "REAC frames that left" "$(reac)" 0
 eq "state" "$(port state)" listener
 eq "block" "$(port block)" host
+# A `reac-pw:` alias here would take the machine's own network off NetworkManager.
+eq "alias" "$(ip -d link show lp0 | sed -n 's/.*alias //p')" ""
 port fault | grep -q "own network" && ok "fault: $(port fault)" || bad "fault: $(port fault)"
 unmaster; conf '[port lp0]' 'listener = no' '[segment lp0]' 'role = master'; sleep 9
 a=$(reac); [ "$a" -gt 5000 ] && ok "released and driving: $a REAC frames" || bad "not driving: $a frames"

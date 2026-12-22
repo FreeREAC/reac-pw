@@ -262,6 +262,10 @@ static void latch_text(struct reac_ptab_port *p)
 	const int latched = strncmp(have, REAC_PORT_LISTENER_ALIAS,
 	                            sizeof REAC_PORT_LISTENER_ALIAS - 1) == 0;
 	p->host_alias = have[0] && strncmp(have, "reac-pw:", 8) != 0;
+	/* THE MACHINE'S OWN NETWORK PORT IS NOT MARKED: a `reac-pw:` alias takes the port away
+	 * from NetworkManager (reac-pw-nm-unmanaged), and this one was left open on purpose. */
+	if (p->guard.state == REAC_PORT_IS_LISTENER && !p->latch_on && p->in_use)
+		return;
 	if (p->guard.state == REAC_PORT_IS_LISTENER)
 		reac_port_latch_format(&p->guard, want, sizeof want);
 	else if (latched)
@@ -553,6 +557,13 @@ int reac_ptab_blocked(struct reac_ptab *ps, const char *ifname)
 	uint16_t vid;
 	const struct reac_ptab_port *p = ps->open ? port_of(ps, ifname, &vid) : NULL;
 	return p && (p->latch_on || p->hold_on);
+}
+
+int reac_ptab_hosts_own(struct reac_ptab *ps, const char *ifname)
+{
+	uint16_t vid;
+	const struct reac_ptab_port *p = ps->open ? port_of(ps, ifname, &vid) : NULL;
+	return p && p->guard.state == REAC_PORT_IS_LISTENER && p->in_use && !p->latch_on;
 }
 
 /* ---- WHAT THE CONSOLE READS ---------------------------------------------------------- */

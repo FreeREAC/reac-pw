@@ -110,6 +110,8 @@ int  reac_ptab_may_send(struct reac_ptab *ps, const char *ifname);
 int  reac_ptab_silent(struct reac_ptab *ps, const char *ifname);
 /* Is the kernel dropping what this port is asked to send? */
 int  reac_ptab_blocked(struct reac_ptab *ps, const char *ifname);
+/* Is it a Listener left without the drop because the machine's own network uses it? */
+int  reac_ptab_hosts_own(struct reac_ptab *ps, const char *ifname);
 
 /* What changed in `reac.port.*` since the last commit, for the roster node. */
 #define REAC_PTAB_KV_MAX (REAC_PTAB_MAX * 11 + 1)
