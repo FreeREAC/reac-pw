@@ -19,8 +19,6 @@ Restart=always
 RestartSec=2
 # reac-pw looks for this directory: without it a Listener port reports `keeper-stopped`.
 RuntimeDirectory=reac-pw-listener
-# reac-pw looks for this directory: without it a Listener port reports `keeper-stopped`.
-RuntimeDirectory=reac-pw-listener
 ProtectHome=yes
 PrivateTmp=yes
 
