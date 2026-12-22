@@ -11,6 +11,7 @@
 #include <reac/reac.h>
 #include <reac/reac_ctrlblk.h>
 #include <reac/reac_packet_socket.h>
+#include <reac/transport/reac_topo.h>
 
 #include <errno.h>
 #include <linux/filter.h>
@@ -28,7 +29,7 @@
 #define EAR_RCVBUF  (1024 * 1024)
 
 /* REAC with a control type: whole. REAC filler: one in EAR_SAMPLE. A tag left in the bytes
- * (a NIC that does not strip it, or QinQ): whole, and read in feed_tagged. The rest: never
+ * (a NIC that does not strip it, or QinQ): whole, and read in feed_classified. The rest: never
  * copied. */
 static struct sock_filter ear_bpf[] = {
 	{ BPF_LD  | BPF_H   | BPF_ABS, 0, 0, ETH_ALEN * 2 },
@@ -134,23 +135,21 @@ void reac_port_ear_feed(struct reac_port_ear *e, uint16_t vid, const uint8_t *fr
 		reac_hunt_observe(h, frame, n, now, NULL);
 }
 
-/* The outermost tag is the VLAN this port carries; a second one inside is not looked past. */
-static void feed_tagged(struct reac_port_ear *e, uint16_t vid, int have_vid, uint8_t *f, size_t n,
-                        const struct reac_own_macs *own, uint64_t now)
+/* WHICH VLAN is libreac's one rule (reac_topo_classify); what is left here is taking a tag
+ * the driver left in the bytes out of them, so the hunt reads the frame it knows. */
+static void feed_classified(struct reac_port_ear *e, uint8_t *f, size_t n, int tci_valid,
+                            uint16_t tci, const struct reac_own_macs *own, uint64_t now)
 {
 	const size_t at = ETH_ALEN * 2;
-	while (n >= at + 6) {
-		const unsigned type = (unsigned)f[at] << 8 | f[at + 1];
-		if (type != ETH_P_8021Q && type != ETH_P_8021AD)
-			break;
-		if (!have_vid)
-			vid = (uint16_t)((f[at + 2] << 8 | f[at + 3]) & 0x0fff);
-		have_vid = 1;
+	uint16_t vid = 0;
+	const enum reac_topo_kind kind = reac_topo_classify(f, n, tci_valid, tci, &vid);
+	if (kind != REAC_TOPO_TAGGED && kind != REAC_TOPO_UNTAGGED)
+		return;
+	while (((unsigned)f[at] << 8 | f[at + 1]) != REAC_ETHERTYPE) {
 		memmove(f + at, f + at + 4, n - at - 4);
 		n -= 4;
 	}
-	if (n >= at + 2 && ((unsigned)f[at] << 8 | f[at + 1]) == REAC_ETHERTYPE)
-		reac_port_ear_feed(e, vid, f, n, own, now);
+	reac_port_ear_feed(e, vid, f, n, own, now);
 }
 
 void reac_port_ear_drain(struct reac_port_ear *e, const struct reac_own_macs *own, uint64_t now)
@@ -167,20 +166,19 @@ void reac_port_ear_drain(struct reac_port_ear *e, const struct reac_own_macs *ow
 		const ssize_t n = recvmsg(e->fd, &msg, 0);
 		if (n < 0)
 			return;
-		uint16_t vid = 0;
-		int have = 0;
+		uint16_t tci = 0;
+		int valid = 0;
 		for (struct cmsghdr *c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
 			struct tpacket_auxdata aux;
 			if (c->cmsg_level != SOL_PACKET || c->cmsg_type != PACKET_AUXDATA)
 				continue;
 			memcpy(&aux, CMSG_DATA(c), sizeof aux);
-			/* A priority tag (VID 0) is the untagged segment. */
 			if (aux.tp_status & TP_STATUS_VLAN_VALID) {
-				vid = aux.tp_vlan_tci & 0x0fff;
-				have = 1;
+				tci = aux.tp_vlan_tci;
+				valid = 1;
 			}
 		}
-		feed_tagged(e, vid, have, frame, (size_t)n, own, now);
+		feed_classified(e, frame, (size_t)n, valid, tci, own, now);
 	}
 }
 

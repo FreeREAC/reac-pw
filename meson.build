@@ -202,6 +202,10 @@ reac_pw_src = [
   'src/reac_declared_vlan.c',
   'src/reac_segconf.c',
   'src/reac_port_policy.c',
+  'src/reac_port_block.c',
+  'src/reac_port_guard.c',
+  'src/reac_port_ear.c',
+  'src/reac_port_table.c',
   'src/reac_roster.c',
   'src/reac_roster_node.c',
   'src/reac_own_macs.c',
@@ -1035,6 +1039,17 @@ test('reac_tap_sends_nothing',
   is_parallel : false,
   args : [courtship_probe, tap_probe],
   timeout : 120)
+
+# --- THE WHOLE DAEMON: a port with a master on it sends nothing, from any program ---------
+#
+# Arbitration spec §2d, counted at the far end of a veth over start, link flap, restart and
+# replug, with a second sender on the port; and with the same sender once the port is released.
+test('reac_listener_port_sends_nothing',
+  find_program('tests/listener-port-sends-nothing.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [reac_pw_exe, courtship_probe],
+  timeout : 300)
 
 # --- REAL NETLINK: the link-owner classifier reads the netdev as it is (#46) --------------
 #
