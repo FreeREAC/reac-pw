@@ -83,6 +83,7 @@
 #include <reac/transport/reac_seglock.h>    /* one master per segment, across processes */
 #include <reac/transport/reac_ifscan.h>     /* which interfaces to sniff, which are segments */
 #include "reac_declared_vlan.h"   /* the VLAN segments the operator DECLARED: a trunk's list minted cold */
+#include "reac_port_table.h"
 #include "reac_segconf.h"         /* the ONE override file: per-segment role and ignore */
 #include "reac_roster.h"          /* every segment as one node's props (amendment §B) */
 #include "reac_roster_node.h"     /* ...and the port-less node that carries them */
@@ -157,6 +158,9 @@ static int box_master_outputs(int width, const char *tag)
 }
 
 static struct reac_segconf g_segconf;
+
+/* EVERY PHYSICAL PORT THIS DAEMON TOUCHES, and whether it may send (reac_port_table.h). */
+static struct reac_ptab g_ports;
 
 /* THE DAEMON'S OWN ROW ON THE GRAPH (spec amendment 2026-09-16 third, §B). One node, no
  * ports, every segment in its props — derived from the tables below on a 500 ms tick and
@@ -889,6 +893,7 @@ static void wake_step(struct autodetect_ctx *c)
 		        "(edge %u of %u).\n",
 		        c->tag, c->ifname, (unsigned long long)o.scene_pushes, c->ifname,
 		        REAC_WAKE_DOWN_MS, c->wake.bounces, REAC_WAKE_MAX_BOUNCES);
+		reac_ptab_bounce(&g_ports, c->ifname, now);
 		if (reac_link_admin(c->ifname, 0) != 0) {
 			fprintf(stderr, "reac-pw: %sthe wake edge on '%s' was REFUSED (errno "
 			        "%d)%s — nothing was touched and the box is still silent.\n",
@@ -1161,6 +1166,9 @@ struct listener_cfg {
 	 * value of `role` above because `enum reac_role` is the WIRE's two ends and a tap
 	 * presents neither; it rides beside it, gated by reac_role_intent_transmits. */
 	int tap;
+	/* A TAP BECAUSE THE PORT IS A LISTENER (arbitration spec §2d), not because the segment
+	 * is pinned one: re-heard when the port is no longer silent. */
+	int port_silent;
 	uint8_t rival_mac[6];
 	int rival_mac_set;
 	/* The peer the receive gate is locked to from the first frame (reac_rx_bind.h): the
@@ -1902,6 +1910,19 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 	L->tx_ring_init = 0;
 	reac_seglock_init(&L->seglock);
 	L->ad_timer = NULL;
+
+	/* `listener = yes` IS THE OPERATOR'S WORD ABOUT THE PORT, and it outranks a role asked
+	 * for on the command line too. */
+	if (!c->tap && !c->door_only && c->rxcfg.kind == REAC_RX_LIVE && c->rxcfg.source) {
+		char port[IFNAMSIZ];
+		link_port_of(c->rxcfg.source, port, sizeof port);
+		if (reac_segconf_port_setting(&g_segconf, port) == REAC_PORT_LISTENER) {
+			fprintf(stderr, "reac-pw: %s%s [port %s] listener = yes: this port sends "
+			        "nothing, so no role that transmits is opened on it\n", c->tag,
+			        REAC_SEGCONF_FILE, port);
+			return -1;
+		}
+	}
 
 	/* THE PASSIVE ROLE TAKES NONE OF THE PATH BELOW. Every line after this point
 	 * opens a socket, claims a lock or starts an engine, and a tap does none of the
@@ -2770,6 +2791,7 @@ struct sniffer {
 	 * LINK like any other pin (the door ruling), and a tap's wire is NEVER driven —
 	 * the masterless licence below must not be armed on a mirror port. */
 	int tap_pinned;
+	int port_silent;            /* and it is one because its port is a Listener (§2d) */
 	int tap_served;             /* the serve was queued once; not queued again */
 	/* EVERY WIRE WE TOOK AND NOBODY PINNED KEEPS ITS SNIFFER (0.5.4, reac_watch.h).
 	 * The wire is ours only while nobody else claims it, so it goes on being
@@ -2916,6 +2938,27 @@ struct hearing {
 
 static struct hearing g_hear;
 static struct reac_own_macs g_own_macs;
+
+/* The addresses this host sends from: every NIC's, and every REAC_SRC_MAC in force. Without
+ * the second a mirrored copy of our own stream would read as somebody else's master. */
+static void own_macs_read(void)
+{
+	reac_own_macs_read(&g_own_macs, NULL);
+	for (int i = -1; i < REAC_IFSCAN_MAX; i++) {
+		char v[64];
+		unsigned b[6];
+		const char *name = i < 0 ? "" : g_hear.scan.ifs[i].name;
+		if ((i >= 0 && !name[0]) || g_own_macs.n >= REAC_OWN_MACS_MAX ||
+		    reac_conf_lookup("REAC_SRC_MAC", name, NULL, v, sizeof v) == REAC_CONF_NONE ||
+		    sscanf(v, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6)
+			continue;
+		uint8_t m[6];
+		for (int k = 0; k < 6; k++)
+			m[k] = (uint8_t)b[k];
+		if (!reac_own_macs_has(&g_own_macs, m))
+			memcpy(g_own_macs.mac[g_own_macs.n++], m, 6);
+	}
+}
 
 
 /* Counted from the RUNNING engines, never from the roster: a segment that is configured
@@ -3167,6 +3210,8 @@ static void on_knock_timer(void *data, uint64_t expirations)
 
 static void knock_start(struct sniffer *sn)
 {
+	if (!reac_ptab_may_send(&g_ports, sn->name))
+		return;
 	if (!sn->knock_tx_open) {
 		/* PROTOCOL 0, BOUND TO THIS NIC: it hears nothing, so it can never answer its own
 		 * knock, and it queues nothing from any other interface (libreac
@@ -3447,7 +3492,7 @@ static int sniffer_open_ex(struct hearing *h, const char *name, int announce)
 		return -1;
 	}
 	reac_capture_set_nonblock(&sn->cap, 1);
-	reac_own_macs_read(&g_own_macs, NULL);
+	own_macs_read();
 	struct ifreq ifr;
 	memset(&ifr, 0, sizeof ifr);
 	snprintf(ifr.ifr_name, IFNAMSIZ, "%s", name);
@@ -3456,10 +3501,12 @@ static int sniffer_open_ex(struct hearing *h, const char *name, int announce)
 	uint64_t now = monotonic_ns();
 	reac_hunt_init(&sn->hunt, sn->mac, now);
 	enum reac_role pin;
-	int pinned = segment_role_pin(name, &pin);
+	/* A SEGMENT ON A LISTENER PORT HAS NO ROLE TO PIN: it is a tap whatever the file says. */
+	sn->port_silent = reac_ptab_silent(&g_ports, name);
+	int pinned = !sn->port_silent && segment_role_pin(name, &pin);
 	if (pinned)
 		reac_hunt_pin(&sn->hunt, pin);
-	sn->tap_pinned = segment_tap_pin(name);
+	sn->tap_pinned = sn->port_silent || segment_tap_pin(name);
 	snprintf(sn->name, IFNAMSIZ, "%s", name);
 	sn->io = pw_loop_add_io(h->loop, sn->cap.fd, SPA_IO_IN, false, on_sniff_io, sn);
 	if (!sn->io) {
@@ -3500,7 +3547,10 @@ static int sniffer_open_ex(struct hearing *h, const char *name, int announce)
 	 * effect cannot be read back is one nobody can debug. `(autodetected)` is the
 	 * ordinary case and says so; the file is named when it answered. */
 	const char *src = segment_role_source(name);
-	if (sn->tap_pinned)
+	if (sn->port_silent)
+		fprintf(stderr, "reac-pw: [%s] listening — its port is a Listener: serving what is "
+		        "heard and sending nothing\n", name);
+	else if (sn->tap_pinned)
 		fprintf(stderr, "reac-pw: [%s] listening — role tap (%s): serving what is heard "
 		        "on link and transmitting NOTHING: no announce, no join, no grant, "
 		        "no seglock\n", name, src);
@@ -3598,6 +3648,14 @@ static void hearing_serve(struct hearing *h, const char *name, const struct reac
 	 * present"; a tap presents none, so a refusal or a box-master join — both of
 	 * which are decisions about what WE do on the wire — describe a segment this one
 	 * is not. What it heard is re-read by reac_tap itself, off the same frames. */
+	/* A MASTER THE HUNT RECOGNISED FIRST. The port's own ear is a second reader of the same
+	 * wire and may be a poll behind: the port's rule is applied before anything joins. */
+	if (hunt && hunt->arb.state == REAC_SEGMENT_FOREIGN && hunt->arb.have_mac)
+		reac_ptab_heard(&g_ports, name, hunt->arb.mac, hunt->arb.rival);
+	if (reac_ptab_silent(&g_ports, name)) {
+		L->cfg.tap = 1;
+		L->cfg.port_silent = 1;
+	}
 	/* A DESK ON THE WIRE IS DEFERRED TO (courtship ruling 2026-09-14, option C). The
 	 * segment becomes a TAP here rather than a courting slave — the predicate is the one
 	 * the hunt's journal line already read, so the sentence and the act agree. */
@@ -3696,6 +3754,12 @@ static void hearing_serve(struct hearing *h, const char *name, const struct reac
 		        name, h->n_carry, h->n_carry == 1 ? "" : "s",
 		        (unsigned long long)h->carry_pushes, h->carry_pushes == 1 ? "" : "s");
 	}
+	/* THE LAST QUESTION BEFORE A SOCKET THAT SENDS: may this port send now? */
+	if (!L->cfg.tap && !L->cfg.door_only && !reac_ptab_may_send(&g_ports, name)) {
+		memset(L, 0, sizeof *L);
+		reac_ifscan_serve_failed(&h->scan, name, monotonic_ns());
+		return;
+	}
 	reac_role_swap_init(&L->role_swap, L->cfg.role);
 	/* listener_open cleans up after its own refusal (its contract); a feeder
 	 * that will not start leaves an opened listener to close, as in main(). */
@@ -3725,8 +3789,10 @@ static void hearing_serve(struct hearing *h, const char *name, const struct reac
 	/* A SEGMENT IS A REAC WIRE, AND THE HOST IS TOLD SO ON THE INTERFACE ITSELF: the
 	 * packaged root service turns the mark into NetworkManager's unmanaged-devices, so
 	 * nothing re-addresses this link every time the wake ladder bounces it. A vacant
-	 * door has heard nothing and runs nothing, so it says nothing about the wire. */
-	if (!L->cfg.door_vacant)
+	 * door has heard nothing and runs nothing, so it says nothing about the wire. The
+	 * machine's own network port, left open though it is a Listener, stays the host's:
+	 * the mark would take the machine's network down (arbitration spec §2d). */
+	if (!L->cfg.door_vacant && !reac_ptab_hosts_own(&g_ports, name))
 		reac_served_mark(&h->marks, name);
 	if (L->cfg.door_vacant)
 		/* NOT "segment up" either: nothing is running here and nothing was refused.
@@ -4654,7 +4720,7 @@ static void hearing_apply(struct hearing *h)
 	int own_read = 0;
 	while (reac_ifscan_next(&h->scan, &ev)) {
 		if (!own_read) {
-			reac_own_macs_read(&g_own_macs, NULL);
+			own_macs_read();
 			own_read = 1;
 		}
 		const struct reac_ifscan_entry *e = reac_ifscan_find(&h->scan, ev.name);
@@ -4756,12 +4822,19 @@ static void hearing_apply(struct hearing *h)
 	}
 }
 
+static void hearing_ports_see(struct hearing *h, uint64_t now);
+
 static void on_hearing_nl_io(void *data, int fd, uint32_t mask)
 {
 	(void)fd;
 	struct hearing *h = data;
 	if (mask & SPA_IO_IN) {
 		reac_ifscan_drain(&h->scan, monotonic_ns());
+		/* THE HOLD GOES ON AS THE CARRIER GOES AWAY, not a poll later. */
+		reac_ptab_links(&g_ports, monotonic_ns());
+		/* AND A REPLUGGED PORT GETS ITS DROP AS IT APPEARS: it is a new netdev with no
+		 * filter on it, and every program that waited for it is about to send. */
+		hearing_ports_see(h, monotonic_ns());
 		h->decl_recheck = 1;   /* a parent may have appeared, or a sub-interface gone */
 	}
 }
@@ -4851,6 +4924,10 @@ static void hearing_hunt(struct hearing *h, uint64_t now)
 		 * for nine minutes while carrying 0 RX packets. reac_tapwait.h holds the
 		 * journal and the rule — a sighting binds while it is FRESH, and a wire that
 		 * has gone silent goes back to the masterless observation below. */
+		/* THE PORT LISTENS BEFORE ANYTHING IS DECIDED ON IT (§2d), a pin included. A tap
+		 * sends nothing and does not wait. */
+		if (!sn->tap_pinned && !reac_ptab_may_send(&g_ports, sn->name))
+			continue;
 		const struct reac_tapwait_in tw = {
 			.tapped = tp != NULL,
 			.untagged = tp ? tp->untagged : 0,
@@ -4870,7 +4947,9 @@ static void hearing_hunt(struct hearing *h, uint64_t now)
 		 * evidence to require before acting on it. The listener then serves whatever
 		 * the survey hears, and a VACANT DOOR when it hears nothing. */
 		if (sn->tap_pinned) {
-			if (!sn->tap_served) {
+			if (!sn->tap_served && sn->port_silent) {
+				sn->tap_served = 1;
+			} else if (!sn->tap_served) {
 				sn->tap_served = 1;
 				fprintf(stderr, "reac-pw: [%s] %s [segment %s] role pins this segment as "
 				        "TAP — serving on link with no frame waited for: a tap "
@@ -5230,6 +5309,11 @@ static void hearing_join_box_master_on_pinned(struct hearing *h, uint64_t now)
 		snprintf(name, sizeof name, "%s", L->cfg.rxcfg.source ? L->cfg.rxcfg.source : "");
 		if (!name[0])
 			continue;
+		/* THE PORT'S RULE FIRST: unless joining was chosen here, the box that masters this
+		 * wire makes it a Listener, and hearing_silence takes the engine down. */
+		reac_ptab_heard(&g_ports, name, mac, REAC_RIVAL_BOX);
+		if (reac_ptab_silent(&g_ports, name))
+			continue;
 		fprintf(stderr, "reac-pw: [%s] %s [segment %s] role pins this segment MASTER and "
 		        "%02x:%02x:%02x:%02x:%02x:%02x masters it at %u ch, a BOX width — "
 		        "JOINING it as its slave at that width. The box's audio is served; its "
@@ -5465,6 +5549,7 @@ static void hearing_knock_wake(struct hearing *h, uint64_t now)
 			        "'%s' goes down for %u ms and back up (edge %u of %u)\n", sn->name,
 			        (unsigned long long)o.scene_pushes, sn->name, REAC_WAKE_DOWN_MS,
 			        kl->kl.wake.bounces, REAC_WAKE_MAX_BOUNCES);
+			reac_ptab_bounce(&g_ports, sn->name, now);
 			if (reac_link_admin(sn->name, 0) != 0) {
 				reac_code_emit(stderr, "reac-pw", RC_E_WAKE_EDGE,
 				        "[%s] the wake edge was REFUSED (errno %d): nothing was touched; "
@@ -5484,6 +5569,76 @@ static void hearing_knock_wake(struct hearing *h, uint64_t now)
 	}
 }
 
+/* ---- THE PORT'S WORD, APPLIED (arbitration spec §2d) -------------------------------- */
+
+static void ports_segment(const char *name, struct reac_ptab_segment *out)
+{
+	memset(out, 0, sizeof *out);
+	if (!reac_segconf_role(&g_segconf, name, &out->intent))
+		out->intent = REAC_ROLE_INTENT_AUTO;
+	const struct listener *L = hearing_listener(&g_hear, name);
+	if (!L || L->cfg.tap || L->cfg.door_only || L->cfg.role != REAC_ROLE_MASTER)
+		return;
+	out->driving = 1;
+	out->enrolled = L->sink && reac_sink_node_recognized_box(L->sink) != NULL;
+}
+
+/* Every interface that exists, and every port the conf names. An ignored one is left exactly
+ * as found, unless the operator asked for it to be silent. */
+static void hearing_ports_see(struct hearing *h, uint64_t now)
+{
+	for (int i = 0; i < REAC_IFSCAN_MAX; i++) {
+		const struct reac_ifscan_entry *e = &h->scan.ifs[i];
+		if (e->state != REAC_IFSCAN_ABSENT && !reac_segconf_ignored(&g_segconf, e->name))
+			reac_ptab_see(&g_ports, e->name, now);
+	}
+	reac_ptab_see_declared(&g_ports, now);
+}
+
+static void hearing_rehear(struct hearing *h, const char *seg, const char *why, uint64_t now)
+{
+	char name[IFNAMSIZ];
+	snprintf(name, sizeof name, "%s", seg);
+	const int served = hearing_listener(h, name) != NULL;
+	hearing_drop(h, name, why);
+	sniffer_close(h, name);
+	sniffer_open_ex(h, name, 0);
+	if (served)
+		reac_ifscan_serve_failed(&h->scan, name, now);
+}
+
+/* WHAT IS RUNNING MUST AGREE WITH THE PORT, asked on every poll and not on an edge: an
+ * engine on a segment that went silent comes down, a tap on a port that was released is
+ * heard afresh, and nothing of ours goes on sending in a listening window the kernel is not
+ * covering (the machine's own network port). */
+static void hearing_silence(struct hearing *h, uint64_t now)
+{
+	for (int i = 0; i < h->n_slots; i++) {
+		const struct listener *L = &h->listeners[i];
+		if (!L->opened || !L->cfg.rxcfg.source)
+			continue;
+		const char *name = L->cfg.rxcfg.source;
+		const int silent = reac_ptab_silent(&g_ports, name);
+		if (silent != L->cfg.port_silent)
+			hearing_rehear(h, name, silent ? "its port is a Listener: nothing is sent here"
+			                               : "its port is no longer a Listener", now);
+		else if (!L->cfg.tap && !L->cfg.door_only && !reac_ptab_may_send(&g_ports, name) &&
+		         !reac_ptab_blocked(&g_ports, name))
+			hearing_rehear(h, name, "the link changed: listening before sending again", now);
+	}
+	for (int i = 0; i < REAC_IFSCAN_MAX; i++) {
+		struct sniffer *sn = &h->sniff[i];
+		if (sn->name[0] &&
+		    (sn->port_silent != reac_ptab_silent(&g_ports, sn->name) ||
+		     (sn->knock_tx_open && !reac_ptab_may_send(&g_ports, sn->name)))) {
+			char name[IFNAMSIZ];
+			snprintf(name, sizeof name, "%s", sn->name);
+			sniffer_close(h, name);
+			sniffer_open_ex(h, name, 0);
+		}
+	}
+}
+
 static void hearing_poll(struct hearing *h)
 {
 	if (!h->enabled)
@@ -5495,6 +5650,9 @@ static void hearing_poll(struct hearing *h)
 		    atomic_load_explicit(&L->rx.iface_lost, memory_order_acquire))
 			reac_ifscan_gone(&h->scan, L->cfg.rxcfg.source, 0, now);
 	}
+	hearing_ports_see(h, now);
+	reac_ptab_poll(&g_ports, now);
+	hearing_silence(h, now);
 	hearing_hunt(h, now);
 	hearing_join_box_master_on_pinned(h, now);
 	hearing_reevaluate(h, now);
@@ -5542,6 +5700,12 @@ static int hearing_start(struct hearing *h, struct pw_loop *loop, struct listene
 		return -1;
 	}
 	h->enabled = 1;
+	/* EVERY PORT IS HELD SILENT NOW, before a VLAN is minted or a listener opened on it. */
+	own_macs_read();
+	reac_ptab_open(&g_ports, &(struct reac_ptab_host){
+		.loop = loop, .conf = &g_segconf, .own = &g_own_macs, .segment = ports_segment });
+	hearing_ports_see(h, now);
+	reac_ptab_poll(&g_ports, now);
 	/* THE DECLARED SEGMENTS: a trunk's list minted cold now (reac-pw#99); a [segment]
 	 * name reported, and minted only when heard (2026-09-23). */
 	declared_load(h);
@@ -5788,6 +5952,7 @@ static void on_roster_timer(void *data, uint64_t expirations)
 		reac_roster_node_destroy(g_roster_node);
 		g_roster_node = NULL;
 		reac_roster_forget(&g_roster);
+		reac_ptab_forget(&g_ports);
 		g_roster_said = 0;
 	}
 	if (!g_roster_node) {
@@ -5839,6 +6004,7 @@ static void on_roster_timer(void *data, uint64_t expirations)
 		reac_roster_node_destroy(g_roster_node);
 		g_roster_node = reac_roster_node_new(rc->loop);
 		reac_roster_forget(&g_roster);
+		reac_ptab_forget(&g_ports);
 		g_roster_said = 0;      /* a new node has a new id, and the operator reads it */
 		if (!g_roster_node) {
 			reac_code_emit(stderr, "reac-pw", RC_E_ROSTER_NODE,
@@ -5848,7 +6014,7 @@ static void on_roster_timer(void *data, uint64_t expirations)
 			return;
 		}
 	}
-	struct reac_roster_kv kv[REAC_ROSTER_KV_MAX];
+	struct reac_roster_kv kv[REAC_ROSTER_KV_MAX + REAC_PTAB_KV_MAX];
 	int n = reac_roster_delta(&g_roster, kv, REAC_ROSTER_KV_MAX);
 	if (n < 0) {
 		static int said;
@@ -5857,6 +6023,8 @@ static void on_roster_timer(void *data, uint64_t expirations)
 			        "was NOT published — the roster node is STALE (said once)\n");
 		return;
 	}
+	const int segs = n;
+	n += reac_ptab_delta(&g_ports, kv + n, REAC_PTAB_KV_MAX);
 	if (n == 0)
 		return;   /* nothing moved: the whole point — no property storm, no node churn */
 	/* COMMIT ONLY WHAT WAS PUBLISHED. A refused delta that was committed anyway would
@@ -5865,6 +6033,7 @@ static void on_roster_timer(void *data, uint64_t expirations)
 	if (reac_roster_node_publish(g_roster_node, kv, n) != 0)
 		return;
 	reac_roster_commit(&g_roster);
+	reac_ptab_commit(&g_ports, kv + segs, n - segs);
 }
 
 struct rate_reopen_ctx { struct listener *listeners; int n; struct pw_loop *loop; };
@@ -6461,6 +6630,8 @@ int main(int argc, char **argv)
 	for (int i = 0; i < n_listeners; i++)
 		if (listeners[i].opened)
 			listener_close(&listeners[i], loop);
+	/* After the last engine: a hold lifted over a running one would let it send. */
+	reac_ptab_close(&g_ports);
 
 	pw_main_loop_destroy(g_loop);
 	pw_deinit();

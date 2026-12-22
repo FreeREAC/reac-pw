@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
+#
+# A Listener port that is plugged back in is a new interface with no drop on it. This puts
+# the drop back while the link is still down. Every listed port is gone over, so an interface
+# udev has just renamed is found under the name it now has.
+ACTION=="add", SUBSYSTEM=="net", RUN+="/usr/lib/reac-pw/reac-pw-listener --apply"

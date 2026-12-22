@@ -121,6 +121,25 @@ Its properties are the roster, one index-keyed group per segment the daemon runs
 | `reac.roster.<i>.source` | `autodetected`, or `conf:<file>` naming the file that pinned it |
 | `reac.roster.<i>.width` | the published pair's `in/out`, `0/0` where there is no pair |
 
+The same node lists the PORTS: one group per physical network interface, VLANs folded into it. This is
+the read-back of the Listener setting; [the README](../README.md) says what makes a port one.
+
+| property | meaning |
+|---|---|
+| `reac.port.n` | how many groups there are |
+| `reac.port.<i>.name` | the interface name, never a VLAN's. The index is an order, not an identity |
+| `reac.port.<i>.setting` | `auto` \| `listener` \| `free`, as the conf asks |
+| `reac.port.<i>.state` | `listening` (deciding, nothing sent yet) \| `clear` (no other master heard) \| `listener` \| `vlan-listener` (one VLAN is silent) \| `absent` |
+| `reac.port.<i>.reason` | why it is a listener: `set` \| `heard` \| `conflict`, or `none` |
+| `reac.port.<i>.master` | the other master's address, or `none` |
+| `reac.port.<i>.vlan` | the VLAN it was heard on, `0` untagged, or `none` |
+| `reac.port.<i>.kind` | what that master is, or `none` |
+| `reac.port.<i>.block` | the kernel block found on the port: `drop` \| `hold` \| `host` (the machine's own network port, not blocked) \| `none` |
+| `reac.port.<i>.sent` | frames that left the silent port since reac-pw started, by the port's own counter, or `none` |
+| `reac.port.<i>.dropped` | frames the block stopped, or `none` |
+| `reac.port.<i>.fault` | `none`, or the first that holds of `host-network` \| `sent` \| `drop-missing` \| `drop-lost` \| `second-master` \| `pinned-master` (another master was heard on a port pinned `master`) \| `crowded` (more VLANs than can be listened to, so nothing is sent) \| `keeper-stopped` (the reac-pw-listener service is not running) \| `not-kept` (the port has an alias of the operator's, so a reboot is not covered) |
+| `reac.port.<i>.fault.text` | the fault in one sentence for a person; never parsed |
+
 The first three states are a wire with no engine on it yet:
 
 | state | the wire | what goes out on it |

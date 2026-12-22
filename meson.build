@@ -197,10 +197,16 @@ reac_pw_src = [
   'src/reac_launch_report.c',
   'src/reac_phc.c',
   'src/reac_link_alias.c',
+  'src/reac_nl.c',
   'src/reac_served_mark.c',
   'src/reac_link_budget.c',
   'src/reac_declared_vlan.c',
   'src/reac_segconf.c',
+  'src/reac_port_policy.c',
+  'src/reac_port_block.c',
+  'src/reac_port_guard.c',
+  'src/reac_port_ear.c',
+  'src/reac_port_table.c',
   'src/reac_roster.c',
   'src/reac_roster_node.c',
   'src/reac_own_macs.c',
@@ -286,7 +292,7 @@ rt_plane_objs_common = [
   'src/reac_headamp_state.c', 'src/reac_rate_cfg.c', 'src/reac_role_cfg.c',
   'src/reac_sink_format.c', 'src/reac_node_ensure.c', 'src/reac_node_graph.c',
   'src/reac_knock_credit.c', 'src/reac_box_row.c', 'src/reac_lat.c', 'src/reac_gain.c',
-  'src/reac_qdisc.c', 'src/reac_link_alias.c', 'src/reac_served_mark.c',
+  'src/reac_qdisc.c', 'src/reac_link_alias.c', 'src/reac_nl.c', 'src/reac_served_mark.c',
   'src/reac_link_budget.c', 'src/reac_declared_vlan.c', 'src/reac_segconf.c',
   'src/reac_roster.c', 'src/reac_roster_node.c', 'src/reac_launch_report.c', 'src/reac_phc.c',
   'src/reac_graph_driver.c',
@@ -654,6 +660,34 @@ segconf_test = executable('test_reac_segconf',
   dependencies : [libreac_dep, libreac_transport_dep])
 test('reac_segconf', segconf_test)
 
+# --- unit test: what a master heard on a port does to the port (arbitration spec §2d) ----
+port_policy_test = executable('test_reac_port_policy',
+  ['tests/test_reac_port_policy.c', 'src/reac_port_policy.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep])
+test('reac_port_policy', port_policy_test)
+
+port_guard_test = executable('test_reac_port_guard',
+  ['tests/test_reac_port_guard.c', 'src/reac_port_guard.c', 'src/reac_port_policy.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep])
+test('reac_port_guard', port_guard_test)
+
+port_ear_test = executable('test_reac_port_ear',
+  ['tests/test_reac_port_ear.c', 'src/reac_port_ear.c', 'src/reac_own_macs.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, libreac_transport_dep])
+test('reac_port_ear', port_ear_test)
+
+# The table's decisions, with the kernel, the ear and the clock replaced at link time.
+port_table_test = executable('test_reac_port_table',
+  ['tests/test_reac_port_table.c', 'src/reac_port_table.c', 'src/reac_port_guard.c',
+   'src/reac_port_policy.c', 'src/reac_segconf.c', 'src/reac_declared_vlan.c',
+   'src/reac_knock_wire.c', 'src/reac_wake.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, libreac_transport_dep, pipewire_dep])
+test('reac_port_table', port_table_test)
+
 # --- unit test: the ROSTER's prop grammar and its DELTA ------------------------
 # The second amendment took the zero-port node off the graph and NAMED what it cost: an
 # empty segment has no row on the console at all. This node is that row, and the subject
@@ -1016,6 +1050,26 @@ test('reac_tap_sends_nothing',
   args : [courtship_probe, tap_probe],
   timeout : 120)
 
+# --- THE WHOLE DAEMON: a port with a master on it sends nothing, from any program ---------
+#
+# Arbitration spec §2d, counted at the far end of a veth over start, link flap, restart and
+# replug, with a second sender on the port; and with the same sender once the port is released.
+test('reac_listener_port_sends_nothing',
+  find_program('tests/listener-port-sends-nothing.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [reac_pw_exe, courtship_probe, files('packaging/reac-pw-listener.sh')],
+  timeout : 420)
+
+# The root half on its own: the list, the drop and the mark over a replug, a release, a
+# removal and a damaged list.
+test('reac_listener_survives_a_replug',
+  find_program('tests/listener-survives-a-replug.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [files('packaging/reac-pw-listener.sh')],
+  timeout : 60)
+
 # --- REAL NETLINK: the link-owner classifier reads the netdev as it is (#46) --------------
 #
 # The desk's trunk parent carries the management address and every REAC VLAN, and the
@@ -1034,6 +1088,20 @@ test('reac_link_owner_reads_the_netdev',
   suite : 'netns',
   is_parallel : false,
   args : [link_owner_probe],
+  timeout : 60)
+
+# --- REAL NETLINK: the port's egress drop, counted at the far end (arbitration spec §2d) --
+port_block_probe = executable('port-block-probe',
+  ['tests/port_block_probe.c', 'src/reac_port_block.c', 'src/reac_nl.c',
+   'src/reac_link_owner.c'],
+  include_directories : src_inc,
+  install : false)
+
+test('reac_port_block_drops_every_sender',
+  find_program('tests/port-block-drops-every-sender.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [port_block_probe],
   timeout : 60)
 
 # --- whole-binary test: a vacant tap door frees its RX ring on teardown (audit M6) --------
@@ -1349,6 +1417,11 @@ test('reac_safe_enable_selects_one_user',
   find_program('tests/safe-enable-selects-one-user.sh'),
   args : [meson.current_source_dir() / 'packaging' / 'reac-pw-safe-enable.sh'],
   timeout : 30)
+
+# --- packaging: an upgrade that brings the Listener's root half also starts it ----------
+test('reac_listener_unit_enabled_on_upgrade',
+  find_program('tests/listener-unit-enabled-on-upgrade.sh'),
+  args : [files('packaging/reac-pw.spec')])
 
 # The NetworkManager drop-in is the union of reac-pw's `reac-pw:` interface aliases and of
 # nothing else. sysfs, /proc/sys, nmcli and ip are mocked: no NetworkManager, no root.
