@@ -151,6 +151,8 @@ install -D -m0644 packaging/90-reac-pw-nm-unmanaged.preset %{buildroot}%{_preset
 # A LISTENER PORT SENDS NOTHING AFTER A REBOOT OR A REPLUG EITHER: the root half of the
 # kernel drop the daemon installs (the script's header).
 install -D -m0755 packaging/reac-pw-listener.sh %{buildroot}%{_prefix}/lib/reac-pw/reac-pw-listener
+# The interface-name check the two root scripts share, read from beside them.
+install -D -m0644 packaging/reac-pw-ifname.sh %{buildroot}%{_prefix}/lib/reac-pw/reac-pw-ifname.sh
 install -D -m0644 packaging/reac-pw-listener.service %{buildroot}%{_unitdir}/reac-pw-listener.service
 install -D -m0644 packaging/90-reac-pw-listener.preset %{buildroot}%{_presetdir}/90-reac-pw-listener.preset
 install -D -m0644 packaging/70-reac-pw-listener.rules %{buildroot}%{_udevrulesdir}/70-reac-pw-listener.rules
@@ -207,6 +209,7 @@ meson test -C _build --no-suite load --suite netns --num-processes 1
 %{_prefix}/lib/reac-pw/reac-pw-nm-unmanaged
 %{_unitdir}/reac-pw-nm-unmanaged.service
 %{_prefix}/lib/reac-pw/reac-pw-listener
+%{_prefix}/lib/reac-pw/reac-pw-ifname.sh
 %{_unitdir}/reac-pw-listener.service
 %{_presetdir}/90-reac-pw-listener.preset
 %{_udevrulesdir}/70-reac-pw-listener.rules
@@ -228,9 +231,22 @@ meson test -C _build --no-suite load --suite netns --num-processes 1
 %{_includedir}/reac-pw/reac_headamp_state.h
 %{_datadir}/pkgconfig/reac-pw.pc
 
+%pre
+# An upgrade from a version without reac-pw-listener.service says so to %%post, which cannot
+# tell it from one where the operator disabled the unit.
+if [ $1 -gt 1 ] && [ ! -e %{_unitdir}/reac-pw-listener.service ]; then
+    mkdir -p %{_localstatedir}/lib/rpm-state && : >%{_localstatedir}/lib/rpm-state/reac-pw-listener.new || :
+fi
+
 %post
-# The root service is a SYSTEM unit: its preset enables it on a fresh install.
+# The root services are SYSTEM units: their preset enables them on a fresh install.
 %systemd_post reac-pw-nm-unmanaged.service reac-pw-listener.service
+# %%systemd_post applies a preset on a fresh install only, so a unit an upgrade brings gets
+# its own here. %%posttrans starts it.
+if [ -e %{_localstatedir}/lib/rpm-state/reac-pw-listener.new ]; then
+    rm -f %{_localstatedir}/lib/rpm-state/reac-pw-listener.new
+    systemctl --no-reload preset reac-pw-listener.service >/dev/null 2>&1 || :
+fi
 # NO %%systemd_user_post, SINCE 1.0.19. That macro expands to
 # `systemd-update-helper install-user-units reac-pw.service`, which runs
 # `systemctl --no-reload preset --global reac-pw.service` -- `--global`, not scoped to
@@ -260,8 +276,8 @@ meson test -C _build --no-suite load --suite netns --num-processes 1
 # The decision lives in the helper so it is tested without an rpm transaction
 # (tests/safe-enable-selects-one-user.sh); `|| :` because a helper never fails an install.
 %{_libexecdir}/reac-pw/reac-pw-safe-enable.sh || :
-# Start the two root services once they are enabled (a fresh install); an upgrade
-# restarts them from %%postun.
+# Start the two root services once they are enabled (a fresh install, or an upgrade
+# that brings one); an upgrade restarts a running one from %%postun.
 for u in reac-pw-listener reac-pw-nm-unmanaged; do
     if systemctl is-enabled --quiet $u.service 2>/dev/null; then
         systemctl start $u.service >/dev/null 2>&1 || :

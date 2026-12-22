@@ -36,12 +36,8 @@ EVERY=${REACPW_LISTENER_EVERY:-5}
 
 say() { echo "reac-pw-listener: $*" >&2; }
 
-valid_name() {
-    case $1 in
-        ''|.|..|*/*|*' '*|*'	'*|*';'*|*','*) return 1 ;;
-    esac
-    [ "${#1}" -le 15 ]
-}
+# shellcheck source=packaging/reac-pw-ifname.sh
+. "$(dirname "$0")/reac-pw-ifname.sh" || exit 1
 
 alias_of() {
     a=
@@ -84,8 +80,9 @@ apply_all() {
             valid_name "$n" && [ -e "$SYSFS/$n" ] || continue
             # Released, and the list not yet told: the mark on the port is the newer word.
             [ "$(alias_of "$n")" = reac-pw:released ] && continue
-            drop_on "$n" || { say "COULD NOT SILENCE $n: it is a Listener and may send"; rc=1; }
+            # The mark first: a reac-pw that meets the drop then finds the reason with it.
             [ -n "$(alias_of "$n")" ] || "$IP" link set dev "$n" alias "$mark" || rc=1
+            drop_on "$n" || { say "COULD NOT SILENCE $n: it is a Listener and may send"; rc=1; }
         done
         exit $rc
     }
