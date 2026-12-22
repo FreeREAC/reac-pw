@@ -29,7 +29,7 @@ pacer live in libreac and libreac-transport; reac-pw links them (`README.md`).
 |---|---|---|---|
 | REAC frames (`0x8819`) on any linked interface: audio, control blocks, identity pages, discovery | libreac / libreac-transport (rx feeder, `reac_topo_tap_read`, `reac_ctrl_parse` in `src/reac_knock_wire.c`) | anyone on the LAN segment or VLAN | **no** |
 | `SPA_PARAM_Props` writes: `reac.headamp.<ch>.<param>`, `reac.cfg.rate`, `reac.cfg.role` | `src/reac_headamp_prop.c`, `src/reac_rate_cfg.c`, `src/reac_role_cfg.c` via `src/reac_sink_node.c`, `src/reac_source_node.c` | any client of the user's PipeWire session | **no** |
-| rtnetlink replies (RTM_GETLINK alias and link kind; address, link and route dumps) | `src/reac_link_alias.c`, `src/reac_served_mark.c`, `src/reac_link_owner.c` | the kernel; netdev names and aliases can be set by anyone holding `CAP_NET_ADMIN` | partly: the framing is the kernel's, the alias and name text are not ours |
+| rtnetlink replies (RTM_GETLINK alias and link kind; address, link and route dumps) | `src/reac_nl.c`, `src/reac_link_alias.c`, `src/reac_served_mark.c`, `src/reac_link_owner.c` | the kernel; netdev names and aliases can be set by anyone holding `CAP_NET_ADMIN` | partly: the framing is the kernel's, the alias and name text are not ours |
 | `~/.config/reac-pw/reac-pw.conf` and `reac-pw.conf.d/*.conf` | `src/reac_segconf.c`, `src/reac_declared_vlan.c` | the local user (the file is in `$HOME`) | treated as untrusted text, parsed with refusals |
 | `~/.config/reac-pw/reac-pw.env` (`REAC_<KEY>[_<segment>]`) | libreac-transport's `reac_conf_lookup`, through `src/reac_knobs.c` and `src/main.c` | the local user | yes (user's own configuration) |
 | environment variables (`REAC_*`, `REACPW_*`, `HOME`) | `src/reac_knobs.c`, `src/reac_segconf.c` | the local user / the user's service manager | yes |
@@ -72,7 +72,7 @@ The user's own files, environment and command line are inside the boundary.
   and a parent of `[A-Za-z0-9.:_-]`.
 - **`--box` pin** (`src/reac_box_pin.c`): the text before the first `:` must be a whole token
   of the box-model table; NULL, empty or unknown is refused.
-- **rtnetlink** (`src/reac_link_alias.c`, `src/reac_link_owner.c`): replies are walked with
+- **rtnetlink** (`src/reac_nl.c`, `src/reac_link_alias.c`, `src/reac_link_owner.c`): replies are walked with
   `NLMSG_OK`/`NLMSG_NEXT` and `RTA_OK`/`RTA_NEXT` over a fixed buffer; attributes are copied
   only when their payload is large enough; alias and kind strings are cut to the buffer and
   NUL-terminated; an alias too long for the kernel is refused before it is written; sockets

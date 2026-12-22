@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 #endif
 #include "reac_port_block.h"
+#include "reac_nl.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -65,46 +66,6 @@ static void filter_init(struct tc_req *r, unsigned short type, unsigned short fl
 	put(r, TCA_KIND, "matchall", sizeof "matchall");
 }
 
-/* One request; the answer is an ACK (an error code, 0 = done) or one message of type `want`,
- * left in `buf` with `*out` on it. 0, or -errno. */
-static int talk(const void *req, size_t len, unsigned short want, char *buf, size_t cap,
-                const struct nlmsghdr **out)
-{
-	int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
-	if (fd < 0)
-		return -errno;
-	int rc = -EIO;
-	if (send(fd, req, len, 0) < 0) {
-		rc = -errno;
-		goto out;
-	}
-	for (;;) {
-		ssize_t n = recv(fd, buf, cap, 0);
-		if (n < 0 && errno == EINTR)
-			continue;
-		if (n <= 0) {
-			rc = n < 0 ? -errno : -EIO;
-			goto out;
-		}
-		const struct nlmsghdr *nh = (const struct nlmsghdr *)buf;
-		for (; NLMSG_OK(nh, n); nh = NLMSG_NEXT(nh, n)) {
-			if (nh->nlmsg_type == NLMSG_ERROR) {
-				const struct nlmsgerr *e = NLMSG_DATA(nh);
-				rc = nh->nlmsg_len < NLMSG_LENGTH(sizeof *e) ? -EIO : e->error;
-				goto out;
-			}
-			if (out && nh->nlmsg_type == want) {
-				*out = nh;
-				rc = 0;
-				goto out;
-			}
-		}
-	}
-out:
-	close(fd);
-	return rc;
-}
-
 static const struct rtattr *find(const void *attrs, int len, unsigned short type)
 {
 	for (const struct rtattr *a = attrs; RTA_OK(a, len); a = RTA_NEXT(a, len))
@@ -126,7 +87,7 @@ int reac_port_block_set(int ifindex, enum reac_port_block which, int on)
 		return -ENODEV;
 	if (!on) {
 		filter_init(&r, RTM_DELTFILTER, NLM_F_ACK, ifindex, which);
-		int rc = talk(&r, r.nh.nlmsg_len, 0, buf, sizeof buf, NULL);
+		int rc = reac_nl_talk(&r, r.nh.nlmsg_len, 0, buf, sizeof buf, NULL);
 		/* No filter, no hook or no netdev: there is nothing to take off. The answer
 		 * is checked by reading, because EINVAL is also what a refusal looks like. */
 		if (rc != 0 && reac_port_block_read(ifindex, which, NULL) <= 0)
@@ -137,7 +98,7 @@ int reac_port_block_set(int ifindex, enum reac_port_block which, int on)
 	r.tc.tcm_parent = TC_H_CLSACT;
 	r.tc.tcm_handle = TC_H_MAKE(TC_H_CLSACT, 0);
 	put(&r, TCA_KIND, "clsact", sizeof "clsact");
-	int rc = talk(&r, r.nh.nlmsg_len, 0, buf, sizeof buf, NULL);
+	int rc = reac_nl_talk(&r, r.nh.nlmsg_len, 0, buf, sizeof buf, NULL);
 	if (rc != 0 && rc != -EEXIST)
 		return rc;
 	if (reac_port_block_read(ifindex, which, NULL) == 1)
@@ -155,7 +116,7 @@ int reac_port_block_set(int ifindex, enum reac_port_block which, int on)
 	nest_end(&r, one);
 	nest_end(&r, acts);
 	nest_end(&r, opt);
-	return talk(&r, r.nh.nlmsg_len, 0, buf, sizeof buf, NULL);
+	return reac_nl_talk(&r, r.nh.nlmsg_len, 0, buf, sizeof buf, NULL);
 }
 
 int reac_port_block_read(int ifindex, enum reac_port_block which, uint64_t *packets)
@@ -168,7 +129,7 @@ int reac_port_block_read(int ifindex, enum reac_port_block which, uint64_t *pack
 	if (ifindex <= 0)
 		return -ENODEV;
 	filter_init(&r, RTM_GETTFILTER, 0, ifindex, which);
-	int rc = talk(&r, r.nh.nlmsg_len, RTM_NEWTFILTER, buf, sizeof buf, &nh);
+	int rc = reac_nl_talk(&r, r.nh.nlmsg_len, RTM_NEWTFILTER, buf, sizeof buf, &nh);
 	/* No such filter, and no clsact to hold one (EINVAL), are both "it is not there". */
 	if (rc == -ENOENT || rc == -EINVAL)
 		return 0;
@@ -216,7 +177,7 @@ int reac_port_link_read(const char *ifname, struct reac_port_link *l)
 	req.ifi.ifi_index  = (int)idx;
 	char buf[16384];
 	const struct nlmsghdr *nh = NULL;
-	int rc = talk(&req, req.nh.nlmsg_len, RTM_NEWLINK, buf, sizeof buf, &nh);
+	int rc = reac_nl_talk(&req, req.nh.nlmsg_len, RTM_NEWLINK, buf, sizeof buf, &nh);
 	if (rc != 0)
 		return rc;
 	const struct ifinfomsg *ifi = NLMSG_DATA(nh);

@@ -33,7 +33,7 @@ headamp) srcs="src/reac_headamp_prop.c" ;;
 rate) srcs="src/reac_rate_cfg.c" ;;
 role) srcs="src/reac_role_cfg.c" ;;
 qdisc) srcs="src/reac_qdisc.c" ;;
-link) srcs="src/reac_link_alias.c src/reac_served_mark.c" ;;
+link) srcs="src/reac_link_alias.c src/reac_nl.c src/reac_served_mark.c" ;;
 *) echo "fuzz/build.sh: no harness '$h'" >&2; exit 2 ;;
 esac
 # The harness's own helpers beside it.
@@ -52,7 +52,7 @@ NET="-U_FORTIFY_SOURCE -Dsocket=fuzz_socket -Dsend=fuzz_send -Drecv=fuzz_recv -D
 -Dif_nametoindex=fuzz_if_nametoindex"
 own_flags() {
 	case $1 in
-	src/reac_link_alias.c) echo "$NET" ;;
+	src/reac_link_alias.c | src/reac_nl.c) echo "$NET" ;;
 	esac
 }
 

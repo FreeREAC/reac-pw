@@ -14,7 +14,7 @@ discovery) are libreac's to fuzz, and its harnesses do: no harness here drives t
 | `fuzz_rate` | `src/reac_rate_cfg.c` | the `reac.cfg.rate` Props write and the decision on it |
 | `fuzz_role` | `src/reac_role_cfg.c` | the `reac.cfg.role` Props write and its answer |
 | `fuzz_qdisc` | `src/reac_qdisc.c` (`reac_qdisc_etf_catchup_slots`) | leads and frame rates for the catch-up budget |
-| `fuzz_link` | `src/reac_link_alias.c`, `src/reac_served_mark.c` | the RTM_GETLINK reply of an alias and link kind, the RTM_NEWLINK that writes one, and the marking policy over them |
+| `fuzz_link` | `src/reac_link_alias.c`, `src/reac_nl.c`, `src/reac_served_mark.c` | the RTM_GETLINK reply of an alias and link kind, the RTM_NEWLINK that writes one, and the marking policy over them |
 
 Each harness's header says how it reads its input, where its expectations come from and
 which properties it checks.
