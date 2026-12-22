@@ -29,7 +29,8 @@ struct reac_port_heard {
 	enum reac_port_setting setting;
 	enum reac_role_intent intent;  /* what the conf pins the segment it was heard on to   */
 	uint16_t vid;                  /* 0 = untagged                                        */
-	int other_box;                 /* ANOTHER segment of the port drives an enrolled box  */
+	int other_ours;                /* ANOTHER segment of the port drives an enrolled box,
+	                                * or the conf pins it to a role that sends            */
 };
 
 enum reac_port_act {

@@ -15,6 +15,7 @@
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <net/if.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -307,7 +308,8 @@ int reac_link_port_in_use(const char *ifname)
 	struct port_set s = { .n = 1 };
 	s.idx[0] = ifname && ifname[0] ? (int)if_nametoindex(ifname) : 0;
 	if (!s.idx[0])
-		return 1;
+		return -ENODEV;
+	int rc;
 	struct ifaddrmsg ifa = { .ifa_family = AF_UNSPEC };
 	struct ifinfomsg ifi = { .ifi_family = AF_UNSPEC };
 	struct rtmsg     rtm = { .rtm_family = AF_UNSPEC };
@@ -315,11 +317,30 @@ int reac_link_port_in_use(const char *ifname)
 	 * read again until the set stops growing. */
 	for (int before = 0; before != s.n;) {
 		before = s.n;
-		if (nl_dump(RTM_GETLINK, &ifi, sizeof ifi, set_on_link, &s) != 0)
-			return 1;
+		if ((rc = nl_dump(RTM_GETLINK, &ifi, sizeof ifi, set_on_link, &s)) != 0)
+			return rc;
 	}
-	if (nl_dump(RTM_GETADDR, &ifa, sizeof ifa, set_on_addr, &s) != 0 ||
-	    nl_dump(RTM_GETROUTE, &rtm, sizeof rtm, set_on_route, &s) != 0)
-		return 1;
-	return s.used || s.over;
+	if ((rc = nl_dump(RTM_GETADDR, &ifa, sizeof ifa, set_on_addr, &s)) != 0 ||
+	    (rc = nl_dump(RTM_GETROUTE, &rtm, sizeof rtm, set_on_route, &s)) != 0)
+		return rc;
+	return s.used ? 1 : s.over ? -EOVERFLOW : 0;
+}
+
+int reac_link_nm_managed(int ifindex)
+{
+	char at[64], line[256];
+	int yes = 0;
+	snprintf(at, sizeof at, "/run/NetworkManager/devices/%d", ifindex);
+	FILE *f = fopen(at, "re");
+	if (!f)
+		return 0;
+	while (!yes && fgets(line, sizeof line, f))
+		yes = strcmp(line, "managed=true\n") == 0;
+	fclose(f);
+	return yes;
+}
+
+int reac_port_keeper_running(void)
+{
+	return access("/run/reac-pw-listener", F_OK) == 0;
 }

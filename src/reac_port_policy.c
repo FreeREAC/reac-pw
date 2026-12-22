@@ -25,8 +25,8 @@ enum reac_port_act reac_port_policy_on_master(const struct reac_port_heard *w)
 	if (w->intent == REAC_ROLE_INTENT_SLAVE || w->intent == REAC_ROLE_INTENT_BOX)
 		return REAC_PORT_PERMIT;
 	/* A VLAN pinned `tap` was declared to carry somebody else's master: that says nothing
-	 * about its siblings. And a box of ours on another VLAN keeps its audio. */
-	if (w->other_box || (w->vid != 0 && w->intent == REAC_ROLE_INTENT_TAP))
+	 * about its siblings. And another segment of ours keeps its audio. */
+	if (w->other_ours || (w->vid != 0 && w->intent == REAC_ROLE_INTENT_TAP))
 		return REAC_PORT_SILENCE_VLAN;
 	return REAC_PORT_SILENCE_PORT;
 }

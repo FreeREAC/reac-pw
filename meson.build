@@ -679,6 +679,15 @@ port_ear_test = executable('test_reac_port_ear',
   dependencies : [libreac_dep, libreac_transport_dep])
 test('reac_port_ear', port_ear_test)
 
+# The table's decisions, with the kernel, the ear and the clock replaced at link time.
+port_table_test = executable('test_reac_port_table',
+  ['tests/test_reac_port_table.c', 'src/reac_port_table.c', 'src/reac_port_guard.c',
+   'src/reac_port_policy.c', 'src/reac_segconf.c', 'src/reac_declared_vlan.c',
+   'src/reac_knock_wire.c', 'src/reac_wake.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, libreac_transport_dep, pipewire_dep])
+test('reac_port_table', port_table_test)
+
 # --- unit test: the ROSTER's prop grammar and its DELTA ------------------------
 # The second amendment took the zero-port node off the graph and NAMED what it cost: an
 # empty segment has no row on the console at all. This node is that row, and the subject

@@ -35,7 +35,8 @@ struct reac_port_ear {
 		uint64_t last_ns;
 		struct reac_hunt *hunt;
 	} v[REAC_PORT_EAR_VIDS];
-	unsigned long frames, crowded;   /* crowded: a VLAN with no room was not heard */
+	unsigned long frames;
+	uint64_t crowded_ns;         /* when a VLAN with no room last went unheard, 0 = never */
 };
 
 /* 0, or -errno. `mac` is the port's own address. */
@@ -54,6 +55,10 @@ void reac_port_ear_feed(struct reac_port_ear *e, uint16_t vid, const uint8_t *fr
  * what it is, or has not streamed long enough to be believed. */
 int  reac_port_ear_masters(struct reac_port_ear *e, uint64_t now, struct reac_port_master *out,
                            int max, int *undecided);
+
+/* Is there a VLAN on this port now that there is no room to listen to? A master on it would
+ * go unheard, so the port is not known to be clear. */
+int  reac_port_ear_crowded(const struct reac_port_ear *e, uint64_t now);
 
 /* Forget everything heard: another cable may be on this port now. */
 void reac_port_ear_forget(struct reac_port_ear *e);

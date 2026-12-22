@@ -92,7 +92,8 @@ int main(void)
 	for (int v = 1; v <= REAC_PORT_EAR_VIDS; v++)
 		reac_port_ear_feed(&e, (uint16_t)v, f, desk(f, DESK, 1), &own, 1000 * MS);
 	reac_port_ear_feed(&e, 100, f, desk(f, DESK, 1), &own, 1001 * MS);
-	CHECK(e.crowded == 1, "a crowded port was not counted");
+	CHECK(reac_port_ear_crowded(&e, 1002 * MS) && !reac_port_ear_crowded(&e, 5000 * MS),
+	      "a crowded port was not said, or was said for good");
 	desk_streams(&e, 100, DESK, 8000 * MS);
 	CHECK(reac_port_ear_masters(&e, 8100 * MS, m, 4, &un) == 1 && m[0].vid == 100, "no VLAN gave way");
 	reac_port_ear_close(&e);

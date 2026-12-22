@@ -83,6 +83,7 @@ void reac_port_ear_forget(struct reac_port_ear *e)
 		free(e->v[i].hunt);
 	memset(e->v, 0, sizeof e->v);
 	e->n = 0;
+	e->crowded_ns = 0;
 }
 
 void reac_port_ear_close(struct reac_port_ear *e)
@@ -113,7 +114,7 @@ static struct reac_hunt *hunt_for(struct reac_port_ear *e, uint16_t vid, uint64_
 			if (now > e->v[i].last_ns && now - e->v[i].last_ns > REAC_DISCO_STALE_NS)
 				at = i;
 		if (at < 0) {
-			e->crowded++;
+			e->crowded_ns = now;
 			return NULL;
 		}
 	}
@@ -203,4 +204,9 @@ int reac_port_ear_masters(struct reac_port_ear *e, uint64_t now, struct reac_por
 		}
 	}
 	return got;
+}
+
+int reac_port_ear_crowded(const struct reac_port_ear *e, uint64_t now)
+{
+	return e->crowded_ns && (now <= e->crowded_ns || now - e->crowded_ns <= REAC_PORT_WINDOW_NS);
 }

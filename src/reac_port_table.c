@@ -85,7 +85,7 @@ static void silence_starts(struct reac_ptab_port *p)
 	 * before the port was silent, not after. */
 	p->base_wait = 1;
 	p->have_base = 0;
-	p->sent = p->dropped = 0;
+	p->sent = p->sent_before = p->dropped = 0;
 	p->lost = 0;
 }
 
@@ -96,31 +96,22 @@ static void port_meet(struct reac_ptab *ps, struct reac_ptab_port *p,
 	const int again = p->ifindex != 0;       /* a replug: the daemon's own memory rules */
 	p->ifindex = l->ifindex;
 	p->present = 1;
-	p->in_use = reac_link_port_in_use(p->name);
 	p->latch_on = p->hold_on = 0;
-	const enum reac_port_setting set = reac_segconf_port_setting(ps->host.conf, p->name);
-	enum reac_port_reason why;
-	struct reac_port_master m;
-	int have, damaged;
 	if (!again) {
-		reac_port_guard_init(&p->guard, set);
+		reac_port_guard_init(&p->guard, reac_segconf_port_setting(ps->host.conf, p->name));
 		p->said_state = REAC_PORT_LISTENING;
-		if (reac_port_latch_parse(l->alias, &why, &m, &have, &damaged))
-			reac_port_guard_restore(&p->guard, why, have ? &m : NULL);
-		/* A port the operator named has no room for our text: the drop is the latch. */
-		else if (reac_port_block_read(l->ifindex, REAC_PORT_BLOCK_LATCH, NULL) == 1)
-			reac_port_guard_restore(&p->guard, REAC_PORT_WHY_HEARD, NULL);
+		if (p->guard.state == REAC_PORT_IS_LISTENER)
+			silence_starts(p);
 	} else {
 		reac_port_guard_link(&p->guard, 0, 0, now);
 	}
-	if (p->guard.state == REAC_PORT_IS_LISTENER)
-		silence_starts(p);
 	/* A replugged Listener is a new netdev and its counter starts at nothing, so whatever
 	 * is on it by now left a port that was already silent. */
 	if (again && p->guard.state == REAC_PORT_IS_LISTENER) {
 		p->base_wait = 0;
 		p->base_tx = 0;
 		p->have_base = 1;
+		p->sent_before = p->sent;
 	}
 	ear_shut(ps, p);
 	ear_open(ps, p);
@@ -254,25 +245,68 @@ static void drop_want(struct reac_ptab_port *p, enum reac_port_block which, int 
 	}
 }
 
-static void latch_text(struct reac_ptab_port *p)
+/* A LATCH WE DID NOT PUT THERE, on a port that is not a Listener here: a crashed run's, or
+ * the root half's, which works from its own list and may reach a new netdev after we have met
+ * it. It is this port's memory and is obeyed at whatever moment it is found, except by a port
+ * set `free` and after a release of our own, which are both newer than any list. */
+static void latch_found(struct reac_ptab_port *p, const char *alias)
 {
-	char have[256], want[64];
-	if (reac_link_alias_read(p->name, NULL, 0, have, sizeof have) != 0)
+	enum reac_port_reason why;
+	struct reac_port_master m;
+	int have, damaged;
+	if (p->guard.state == REAC_PORT_IS_LISTENER) {
+		p->released = 0;
 		return;
+	}
+	const int marked = reac_port_latch_parse(alias, &why, &m, &have, &damaged);
+	const int drop = reac_port_block_read(p->ifindex, REAC_PORT_BLOCK_LATCH, NULL) == 1;
+	if (p->released || (!marked && !drop))
+		return;
+	/* A drop with no mark (a port the operator named has no room for one) is a latch. */
+	reac_port_guard_restore(&p->guard, marked ? why : REAC_PORT_WHY_HEARD,
+	                        marked && have ? &m : NULL);
+	if (p->guard.state != REAC_PORT_IS_LISTENER) {
+		p->released = 1;
+		return;
+	}
+	p->latch_on = drop;
+	silence_starts(p);
+	fprintf(stderr, "reac-pw: [%s] this port was a Listener before and still is one: it sends "
+	        "nothing\n", p->name);
+}
+
+/* The machine's own network is on this port, or may be: a drop would cut the machine off. */
+static void port_owner(struct reac_ptab_port *p, const char *alias)
+{
+	const int r = reac_link_port_in_use(p->name);
+	/* REMEMBERED: an address goes with the cable or the lease, and has to be able to come
+	 * back. A failed read counts now and is not remembered. */
+	if (r == 1)
+		p->host = 1;
+	/* Before its first address, NetworkManager's word is all there is; a wire we marked is
+	 * one of ours, whatever it was before. */
+	p->in_use = p->host || r < 0 ||
+	            (strncmp(alias, "reac-pw:", 8) != 0 && reac_link_nm_managed(p->ifindex));
+}
+
+static void latch_text(struct reac_ptab_port *p, const char *have)
+{
+	char want[64];
 	const int latched = strncmp(have, REAC_PORT_LISTENER_ALIAS,
 	                            sizeof REAC_PORT_LISTENER_ALIAS - 1) == 0;
-	p->host_alias = have[0] && strncmp(have, "reac-pw:", 8) != 0;
+	snprintf(p->host_alias, sizeof p->host_alias, "%s",
+	         strncmp(have, "reac-pw:", 8) != 0 ? have : "");
 	/* THE MACHINE'S OWN NETWORK PORT IS NOT MARKED: a `reac-pw:` alias takes the port away
 	 * from NetworkManager (reac-pw-nm-unmanaged), and this one was left open on purpose. */
 	if (p->guard.state == REAC_PORT_IS_LISTENER && !p->latch_on && p->in_use)
 		return;
 	if (p->guard.state == REAC_PORT_IS_LISTENER)
 		reac_port_latch_format(&p->guard, want, sizeof want);
-	else if (latched)
+	else if (latched && p->released)
 		snprintf(want, sizeof want, RELEASED_ALIAS);
 	else
 		return;
-	if (!p->host_alias && strcmp(have, want) != 0)
+	if (!p->host_alias[0] && strcmp(have, want) != 0)
 		reac_link_alias_write(p->name, want);
 }
 
@@ -280,8 +314,13 @@ static void port_apply(struct reac_ptab *ps, struct reac_ptab_port *p, int read_
 {
 	if (!p->present)
 		return;
+	char alias[256] = "";
+	const int read = read_back &&
+	                 reac_link_alias_read(p->name, NULL, 0, alias, sizeof alias) == 0;
 	if (read_back)
-		p->in_use = reac_link_port_in_use(p->name);
+		port_owner(p, alias);
+	if (read)
+		latch_found(p, alias);
 	const int silent = p->guard.state == REAC_PORT_IS_LISTENER;
 	/* THE MACHINE'S OWN NETWORK PORT is only cut off when the operator asked for it by
 	 * setting; a drop that is already there is not taken off for an address that came later. */
@@ -295,12 +334,15 @@ static void port_apply(struct reac_ptab *ps, struct reac_ptab_port *p, int read_
 		drop_want(p, REAC_PORT_BLOCK_HOLD, 0, &p->hold_on, read_back, NULL);
 	} else {
 		drop_want(p, REAC_PORT_BLOCK_HOLD, hold, &p->hold_on, read_back, NULL);
-		drop_want(p, REAC_PORT_BLOCK_LATCH, 0, &p->latch_on, read_back, NULL);
+		/* Only one of ours comes off: one that appeared since it was looked for is
+		 * latch_found's to judge at the next read. */
+		if (p->latch_on || p->released)
+			drop_want(p, REAC_PORT_BLOCK_LATCH, 0, &p->latch_on, read_back, NULL);
 	}
 	if (silent)
 		p->dropped = n;
-	if (read_back)
-		latch_text(p);
+	if (read)
+		latch_text(p, alias);
 	if (!read_back)
 		return;
 	/* A VLAN silenced on its own carries the drop itself, where it has a netdev. */
@@ -344,9 +386,11 @@ static void port_link(struct reac_ptab_port *p, uint64_t now)
 		p->base_tx = l.tx_packets;
 		p->have_base = 1;
 	} else if (p->have_base) {
-		if (l.tx_packets < p->base_tx)
-			p->base_tx = l.tx_packets;       /* the counter started over */
-		p->sent = l.tx_packets - p->base_tx;
+		if (l.tx_packets < p->base_tx) {         /* the counter started over */
+			p->base_tx = l.tx_packets;
+			p->sent_before = p->sent;
+		}
+		p->sent = p->sent_before + l.tx_packets - p->base_tx;
 	}
 }
 
@@ -375,29 +419,62 @@ static void say_silent(const struct reac_ptab_port *p, const char *what,
 	            : ". `[port] listener = no` in " REAC_SEGCONF_FILE " releases the port");
 }
 
+/* A role the operator pinned that puts our frames on the wire. */
+static int sends(enum reac_role_intent r)
+{
+	return r == REAC_ROLE_INTENT_MASTER || r == REAC_ROLE_INTENT_SLAVE ||
+	       r == REAC_ROLE_INTENT_BOX;
+}
+
+/* The segment that is this VLAN of this port, as the conf and the daemon name it. */
+static void segment_name(const struct reac_ptab *ps, const struct reac_ptab_port *p, uint16_t vid,
+                         char out[32])
+{
+	snprintf(out, 32, vid ? "%s.%u" : "%s", p->name, (unsigned)vid);
+	for (int i = 0; i < ps->n_seg; i++)
+		if (&ps->port[ps->seg[i].port] == p && ps->seg[i].vid == vid)
+			snprintf(out, 32, "%s", ps->seg[i].name);
+}
+
+/* Does the conf pin a segment of this port to a role that sends, on another VLAN than `vid`?
+ * Asked of the conf and not of the segments met: right after a restart no box has enrolled,
+ * and the VLAN may have no netdev yet. */
+static int pinned_beside(const struct reac_ptab *ps, const struct reac_ptab_port *p, uint16_t vid)
+{
+	const struct reac_segconf *c = ps->host.conf;
+	const size_t len = strlen(p->name);
+	for (int i = 0; i < c->n; i++) {
+		unsigned v = 0;
+		int used = 0;
+		const char *rest = c->seg[i].name + len;
+		if (!c->seg[i].role_set || !sends(c->seg[i].role) ||
+		    strncmp(c->seg[i].name, p->name, len) != 0)
+			continue;
+		if (*rest && (sscanf(rest, ".%4u%n", &v, &used) != 1 || rest[used]))
+			continue;
+		if (v != vid)
+			return 1;
+	}
+	return 0;
+}
+
 /* One master heard on one VLAN of one port. */
 static void master_heard(struct reac_ptab *ps, struct reac_ptab_port *p,
                          const struct reac_port_master *m, uint64_t now)
 {
 	struct reac_ptab_segment here = { 0 }, s;
 	char name[32];
-	snprintf(name, sizeof name, m->vid ? "%s.%u" : "%s", p->name, (unsigned)m->vid);
-	int other = 0;
+	segment_name(ps, p, m->vid, name);
+	int other = pinned_beside(ps, p, m->vid);
 	for (int i = 0; i < ps->n_seg; i++) {
-		if (&ps->port[ps->seg[i].port] != p)
+		if (&ps->port[ps->seg[i].port] != p || ps->seg[i].vid == m->vid)
 			continue;
-		if (ps->seg[i].vid == m->vid) {
-			snprintf(name, sizeof name, "%s", ps->seg[i].name);
-			continue;
-		}
 		ps->host.segment(ps->seg[i].name, &s);
-		/* A box of ours, or a segment the operator told to join a master. */
-		other |= s.enrolled || s.intent == REAC_ROLE_INTENT_SLAVE ||
-		         s.intent == REAC_ROLE_INTENT_BOX;
+		other |= s.enrolled || sends(s.intent);
 	}
 	ps->host.segment(name, &here);
 	const struct reac_port_heard w = { .setting = p->guard.setting, .intent = here.intent,
-	                                   .vid = m->vid, .other_box = other };
+	                                   .vid = m->vid, .other_ours = other };
 	struct reac_ptab_vlan *v = vlan_find(p, m->vid);
 	switch (reac_port_policy_on_master(&w)) {
 	case REAC_PORT_SILENCE_PORT:
@@ -444,6 +521,8 @@ static void port_poll(struct reac_ptab *ps, struct reac_ptab_port *p, uint64_t n
 		        reac_port_setting_name(set), reac_port_setting_name(p->guard.setting));
 		const int was = p->guard.state == REAC_PORT_IS_LISTENER;
 		reac_port_guard_set(&p->guard, set, now);
+		if (was && p->guard.state != REAC_PORT_IS_LISTENER)
+			p->released = 1;
 		if (!was && p->guard.state == REAC_PORT_IS_LISTENER)
 			silence_starts(p);
 		/* Released, or heard afresh: neither carries a VLAN's old verdict. */
@@ -469,8 +548,9 @@ static void port_poll(struct reac_ptab *ps, struct reac_ptab_port *p, uint64_t n
 	}
 	if (p->free_conflict_ns && now - p->free_conflict_ns > 2 * REAC_DISCO_STALE_NS)
 		p->free_conflict_ns = 0;
-	/* A port that cannot be heard is never cleared. */
-	reac_port_guard_step(&p->guard, undecided || p->ear.fd < 0, now);
+	/* A port that cannot be heard, or not all of it, is never cleared. */
+	p->crowded = reac_port_ear_crowded(&p->ear, now);
+	reac_port_guard_step(&p->guard, undecided || p->crowded || p->ear.fd < 0, now);
 	if (p->guard.state != p->said_state) {
 		if (p->guard.state == REAC_PORT_CLEAR)
 			fprintf(stderr, "reac-pw: [%s] no master heard in %llu s, untagged or on any "
@@ -492,6 +572,8 @@ void reac_ptab_poll(struct reac_ptab *ps, uint64_t now)
 	if (!ps->open)
 		return;
 	const int second = ps->polls++ % 5 == 0;
+	if (second)
+		ps->keeper = reac_port_keeper_running();
 	for (int i = 0; i < REAC_PTAB_MAX; i++) {
 		if (!ps->port[i].name[0])
 			continue;
@@ -568,8 +650,42 @@ int reac_ptab_hosts_own(struct reac_ptab *ps, const char *ifname)
 
 /* ---- WHAT THE CONSOLE READS ---------------------------------------------------------- */
 
+/* A segment pinned `master` that a heard master silenced: its pin does nothing, and only the
+ * operator can say which of the two is meant. NULL, or the segment's name in `seg`. */
+static const char *pin_silenced(const struct reac_ptab *ps, const struct reac_ptab_port *p,
+                                const struct reac_port_master **m, char seg[32])
+{
+	struct reac_ptab_segment s;
+	if (p->guard.setting != REAC_PORT_AUTO)
+		return NULL;
+	*m = NULL;
+	if (p->guard.state == REAC_PORT_IS_LISTENER) {
+		if (p->guard.have_master)
+			*m = &p->guard.master;
+		for (int i = 0; i < ps->n_seg; i++) {
+			if (&ps->port[ps->seg[i].port] != p)
+				continue;
+			ps->host.segment(ps->seg[i].name, &s);
+			if (s.intent == REAC_ROLE_INTENT_MASTER) {
+				snprintf(seg, 32, "%s", ps->seg[i].name);
+				return seg;
+			}
+		}
+		return NULL;
+	}
+	for (int i = 0; i < p->n_vlan; i++) {
+		segment_name(ps, p, p->vlan[i].vid, seg);
+		ps->host.segment(seg, &s);
+		*m = &p->vlan[i].master;
+		if (s.intent == REAC_ROLE_INTENT_MASTER)
+			return seg;
+	}
+	return NULL;
+}
+
 /* What is wrong with this port: one word for the console, one sentence for a person. */
-static const char *port_fault(const struct reac_ptab_port *p, char *out, size_t cap)
+static const char *port_fault(const struct reac_ptab *ps, const struct reac_ptab_port *p,
+                              char *out, size_t cap)
 {
 	char mac[18], v[16];
 	const struct reac_port_master *m = NULL;
@@ -577,14 +693,17 @@ static const char *port_fault(const struct reac_ptab_port *p, char *out, size_t 
 	const int silent = p->guard.state == REAC_PORT_IS_LISTENER;
 	if (silent && p->in_use && !p->latch_on && p->guard.setting != REAC_PORT_LISTENER) {
 		/* The host's own frames leave a port that was left open for them. */
-		snprintf(out, cap, "the machine's own network is on this port: reac-pw is "
-		         "silent, other programs are not");
+		snprintf(out, cap, p->host
+		         ? "the machine's own network is on this port: reac-pw is silent, other "
+		           "programs are not"
+		         : "NetworkManager manages this port, so only reac-pw is silent. Set it to "
+		           "Listener if it is a REAC wire");
 		return "host-network";
 	}
 	if (silent) {
 		if (p->have_base && p->sent) {
-			snprintf(out, cap, "%llu frame%s left this port since it went silent",
-			         (unsigned long long)p->sent, p->sent == 1 ? "" : "s");
+			snprintf(out, cap, "%llu frame%s left this silent port, counted since reac-pw "
+			         "started", (unsigned long long)p->sent, p->sent == 1 ? "" : "s");
 			return "sent";
 		}
 		if (!p->latch_on && p->block_err) {
@@ -608,6 +727,30 @@ static const char *port_fault(const struct reac_ptab_port *p, char *out, size_t 
 		stands = 1;
 	}
 	if (!m) {
+		char seg[32];
+		if (pin_silenced(ps, p, &m, seg)) {
+			if (m)
+				mac_text(m->mac, mac);
+			snprintf(out, cap, "%.15s is set to master, but %s%s%s%s masters this wire. "
+			         "Free releases the port", seg, m ? mac : "another device",
+			         m ? " (" : "", m ? vlan_of(m->vid, v) : "", m ? ")" : "");
+			return "pinned-master";
+		}
+		if (p->crowded) {
+			snprintf(out, cap, "more than %d VLANs are in use on this port, so a master on "
+			         "one of them may go unheard", REAC_PORT_EAR_VIDS - 1);
+			return "crowded";
+		}
+		if (silent && !ps->keeper) {
+			snprintf(out, cap, "reac-pw-listener is not running: this port may send after "
+			         "a reboot or a replug");
+			return "keeper-stopped";
+		}
+		if (silent && p->host_alias[0]) {
+			snprintf(out, cap, "the interface has its own alias \"%.24s\": not kept "
+			         "silent over a reboot or a replug", p->host_alias);
+			return "not-kept";
+		}
 		snprintf(out, cap, "none");
 		return "none";
 	}
@@ -675,7 +818,7 @@ static int ports_kv(const struct reac_ptab *ps, struct reac_roster_kv *kv, int m
 		put(kv, &n, max, i, "sent", silent && p->have_base ? b : "none");
 		snprintf(b, sizeof b, "%llu", (unsigned long long)p->dropped);
 		put(kv, &n, max, i, "dropped", silent && p->latch_on ? b : "none");
-		put(kv, &n, max, i, "fault", port_fault(p, b, sizeof b));
+		put(kv, &n, max, i, "fault", port_fault(ps, p, b, sizeof b));
 		put(kv, &n, max, i, "fault.text", b);
 		i++;
 	}

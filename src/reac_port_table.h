@@ -24,6 +24,8 @@ struct spa_source;
 #define REAC_PTAB_MAX      REAC_SEGCONF_PORTS
 #define REAC_PTAB_SEGMENTS 64
 #define REAC_PTAB_VLANS    8
+/* What `reac.port.*` can hold: every field of every port, and the count. */
+#define REAC_PTAB_KV_MAX   (REAC_PTAB_MAX * 12 + 1)
 
 /* What one segment is doing now, as the daemon that runs it knows it. */
 struct reac_ptab_segment {
@@ -50,21 +52,25 @@ struct reac_ptab_vlan {
 struct reac_ptab_port {
 	char name[16];               /* "" = free slot */
 	int present, ifindex;
-	int in_use;                  /* the machine's own network is on it            */
+	int in_use;                  /* the machine's own network is on it, or may be */
+	int host;                    /* it was seen there once: remembered while we run */
+	int released;                /* we took this port's latch off: one found later is stale */
 	struct reac_port_guard guard;
 	struct reac_port_ear ear;
 	struct spa_source *io;
 	int ear_said;
 	struct reac_ptab_vlan vlan[REAC_PTAB_VLANS];
 	int n_vlan;
+	int crowded;                 /* more VLANs on it than can be listened to      */
 	uint64_t ours_until_ns;      /* we took the link down: its edges are ours until here */
 	int latch_on, hold_on;       /* the kernel's answer at the last read          */
 	int block_err;               /* -errno of the last drop that would not go in  */
-	int host_alias;              /* the operator named this port: the latch has no text */
+	char host_alias[64];         /* the operator's own name for it: the latch has no text */
 	unsigned lost;               /* times the drop was missing and was put back   */
 	/* THE READ-BACK. tx_packets as it was once the port had gone silent. */
 	int base_wait, have_base;
 	uint64_t base_tx, sent, dropped;
+	uint64_t sent_before;        /* on the netdevs this port had before a replug  */
 	uint64_t free_conflict_ns;   /* a second master on a port set `free`, last heard */
 	struct reac_port_master free_conflict;
 	enum reac_port_state said_state;
@@ -78,7 +84,8 @@ struct reac_ptab {
 	int n_seg;
 	unsigned polls;
 	int full_said;
-	struct reac_roster_kv said[REAC_PTAB_MAX * 11 + 1];
+	int keeper;                  /* the root half that keeps a latch is running   */
+	struct reac_roster_kv said[REAC_PTAB_KV_MAX];
 	int n_said;
 };
 
@@ -114,7 +121,6 @@ int  reac_ptab_blocked(struct reac_ptab *ps, const char *ifname);
 int  reac_ptab_hosts_own(struct reac_ptab *ps, const char *ifname);
 
 /* What changed in `reac.port.*` since the last commit, for the roster node. */
-#define REAC_PTAB_KV_MAX (REAC_PTAB_MAX * 12 + 1)
 int  reac_ptab_delta(struct reac_ptab *ps, struct reac_roster_kv *kv, int max);
 void reac_ptab_commit(struct reac_ptab *ps, const struct reac_roster_kv *kv, int n);
 void reac_ptab_forget(struct reac_ptab *ps);
