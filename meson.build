@@ -1044,6 +1044,19 @@ test('reac_link_owner_reads_the_netdev',
   args : [link_owner_probe],
   timeout : 60)
 
+# --- REAL NETLINK: the port's egress drop, counted at the far end (arbitration spec §2d) --
+port_block_probe = executable('port-block-probe',
+  ['tests/port_block_probe.c', 'src/reac_port_block.c', 'src/reac_link_owner.c'],
+  include_directories : src_inc,
+  install : false)
+
+test('reac_port_block_drops_every_sender',
+  find_program('tests/port-block-drops-every-sender.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [port_block_probe],
+  timeout : 60)
+
 # --- whole-binary test: a vacant tap door frees its RX ring on teardown (audit M6) --------
 #
 # Audit 2026-09-24, M6: a tap pinned on a silent wire falls through into the vacant door,

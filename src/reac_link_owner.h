@@ -65,4 +65,11 @@ const char *reac_link_owner_text(enum reac_link_owner v);
  * with `f->err` set when a dump failed or the name is unknown). Unprivileged. */
 enum reac_link_owner reac_link_owner_read(const char *ifname, struct reac_link_owner_facts *f);
 
+/* DOES THE MACHINE'S OWN NETWORK USE THIS PORT, itself or through anything stacked on it?
+ * A different question from the verdict above, which counts a VLAN of ours as the host's: here
+ * a stacked netdev counts only when it (or the port) carries an address beyond link scope, a
+ * default route, or is enslaved. It decides whether silencing the port may cut the machine off
+ * (arbitration spec §2d). 1 yes, 0 no; a read that fails is 1. */
+int reac_link_port_in_use(const char *ifname);
+
 #endif /* REAC_LINK_OWNER_H */
