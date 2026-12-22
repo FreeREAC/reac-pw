@@ -135,9 +135,9 @@ the read-back of the Listener setting; [the README](../README.md) says what make
 | `reac.port.<i>.vlan` | the VLAN it was heard on, `0` untagged, or `none` |
 | `reac.port.<i>.kind` | what that master is, or `none` |
 | `reac.port.<i>.block` | the kernel block found on the port: `drop` \| `hold` \| `host` (the machine's own network port, not blocked) \| `none` |
-| `reac.port.<i>.sent` | frames that left since it went silent, by the port's own counter, or `none` |
+| `reac.port.<i>.sent` | frames that left the silent port since reac-pw started, by the port's own counter, or `none` |
 | `reac.port.<i>.dropped` | frames the block stopped, or `none` |
-| `reac.port.<i>.fault` | `none` \| `sent` \| `drop-missing` \| `drop-lost` \| `second-master` \| `host-network` |
+| `reac.port.<i>.fault` | `none`, or the first that holds of `host-network` \| `sent` \| `drop-missing` \| `drop-lost` \| `second-master` \| `pinned-master` (another master was heard on a port pinned `master`) \| `crowded` (more VLANs than can be listened to, so nothing is sent) \| `keeper-stopped` (the reac-pw-listener service is not running) \| `not-kept` (the port has an alias of the operator's, so a reboot is not covered) |
 | `reac.port.<i>.fault.text` | the fault in one sentence for a person; never parsed |
 
 The first three states are a wire with no engine on it yet:

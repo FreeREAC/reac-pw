@@ -90,7 +90,9 @@
 # After every link-up the port listens for 3 s before anything leaves it. A foreign master
 # heard, untagged or on any VLAN, makes it a LISTENER: every segment on it is served as a
 # tap and the kernel drops every frame any program tries to send there. It stays one when
-# the master leaves and across a replug, a restart and a reboot. The one key:
+# the master leaves and across a replug, a restart and a reboot. A master on one VLAN silences
+# that VLAN alone when another segment of the port is ours: it has a box, or is pinned `master`.
+# The one key:
 #
 #   listener = yes    a Listener always, whatever a segment's role says
 #   listener = no     released: it still listens first, then the roles decide, so `auto`

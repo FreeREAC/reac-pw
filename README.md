@@ -168,19 +168,23 @@ listener = no      # released: listen first, then the roles decide; joining a ma
 
 A segment you pinned `slave` or `box` has been told to join, so a master heard there does
 not silence its port. If a second master appears where reac-pw is already the master, it
-stops and the port becomes a Listener.
+stops and the port becomes a Listener. On a trunk with a segment pinned `master`, or with a
+box of ours on another VLAN, only the VLAN that master is on goes silent.
 
 The `reac-pw` node carries `reac.port.<i>.*` for every port: its setting and state, whose
 master it is, whether the drop is in the kernel (`block`), how many frames left the port
-since it went silent (`sent`, from the kernel's counter, 0 on a silent port) and how many
-were dropped. `fault` is `none` or one word (`sent`, `drop-missing`, `drop-lost`,
-`second-master`, `host-network`), and `fault.text` says it in a sentence.
+while it was silent (`sent`, from the kernel's counter, since reac-pw started; 0 is right) and how many
+were dropped. `fault` is `none` or one word
+([the list](docs/NODE-PROPERTIES.md)), and `fault.text` says it in a sentence.
 
 - **The machine's own network port** is not cut off: reac-pw is silent there, other programs
-  are not, and `fault` says so. Only `listener = yes` puts the drop on it.
+  are not, and `fault` says so. Only `listener = yes` puts the drop on it. It stays that
+  when its address goes, and a port NetworkManager manages counts as one before it has an
+  address, so a REAC port should be left unmanaged or set `listener = yes`.
 - **`reac-pw-listener`**, a small system service with a udev rule, puts the drop back at boot
   and on a replug, before the link comes up. It reads which ports from the alias reac-pw
-  writes on them and keeps them in `/etc/reac-pw/listeners`.
+  writes on them and keeps them in `/etc/reac-pw/listeners`. A port that already has an alias
+  of yours is not covered: `fault` says `not-kept`.
 - **Not covered:** a program that sends with `PACKET_QDISC_BYPASS` goes round the drop. `sent`
   counts its frames and `fault` reports them.
 - `--live` runs are told their role on the command line and do not listen first; only

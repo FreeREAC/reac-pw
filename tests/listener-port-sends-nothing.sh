@@ -13,7 +13,7 @@ set -u
 U="usage: $0 /path/to/reac-pw /path/to/courtship-probe /path/to/reac-pw-listener.sh"
 BIN="${1:?$U}"; CP="${2:?$U}"; ROOTHALF="${3:?$U}"
 SKIP=77
-for t in unshare nsenter ip pipewire pw-cli pw-dump python3; do
+for t in unshare nsenter ip tc pipewire pw-cli pw-dump python3; do
 	command -v $t >/dev/null 2>&1 || { echo "SKIP: no $t"; exit $SKIP; }
 done
 unshare -r -n -m -p -f --mount-proc --map-root-user true 2>/dev/null || {
@@ -24,7 +24,11 @@ set -u
 BIN="$1"; CP="$2"; FPS="$3"; ROOTHALF="$4"
 RT=$(mktemp -d); mkdir "$RT/sys"
 mount -t sysfs sysfs "$RT/sys" 2>/dev/null || { echo "SKIP: no sysfs of this namespace"; exit 77; }
- CONF="$RT/home"; LOG="$RT/log"
+# NetworkManager's word and the root half's are read from /run: here they are this test's
+# own, or a port would take on what this machine says of whatever has the same index.
+mount -t tmpfs t /run || { echo "SKIP: no /run of this namespace"; exit 77; }
+mkdir /run/reac-pw-listener
+CONF="$RT/home"; LOG="$RT/log"
 mkdir -p "$CONF/.config/reac-pw"; : >"$LOG"
 export XDG_RUNTIME_DIR="$RT" PIPEWIRE_RUNTIME_DIR="$RT" REAC_IFACES_ALLOW_VIRTUAL='*'
 unset XDG_CONFIG_HOME
@@ -56,13 +60,14 @@ start()  { HOME="$CONF" "$BIN" >>"$LOG" 2>&1 & PID=$!; sleep 1
 stop()   { kill -TERM $PID; wait $PID 2>/dev/null; }
 master() { $peer "$CP" master "$1" 02:00:00:00:00:09 "$FPS" 600 >/dev/null 2>"$RT/m.err" & MPID=$!; }
 unmaster() { kill -9 $MPID 2>/dev/null; wait $MPID 2>/dev/null; }
-port()   { # port <field>: the console's read-back
+port()   { # port <field>: the console's read-back of lp0 (a new veth's far end is met here first, briefly)
 	pw-dump | python3 -c '
 import json,sys
 for o in json.load(sys.stdin):
     p=(o.get("info") or {}).get("props") or {}
     if str(p.get("reac.roster"))=="1" and o["type"].endswith("Node"):
-        print(p.get("reac.port.0."+sys.argv[1],"(absent)")); break
+        i=next((k[:-4] for k,v in p.items() if k.startswith("reac.port.") and k.endswith(".name") and v=="lp0"),"?")
+        print(p.get(i+sys.argv[1],"(absent)")); break
 else: print("(no roster)")' "$1"; }
 DESK=00:40:ab:c9:cc:03   # who courtship-probe's master says it is
 
@@ -116,6 +121,22 @@ start; sleep 5
 eq "reboot, daemon up: frames that left" "$(rx)" 0
 eq "state after a reboot" "$(port state)" listener
 eq "master after a reboot, long gone" "$(port master)" "$DESK"
+# A NIC PLUGGED IN WITH THE DAEMON UP: udev's --apply and the daemon meet it in either order,
+# and the daemon has never seen this port.
+listed() { REACPW_LISTENER_EVERY=1 timeout 2 sh "$ROOTHALF" --watch 2>>"$RT/watch.log"
+           grep -c "^lp0 reac-pw:listener:heard" "$RT/listeners"; }
+for first in daemon apply; do
+	stop; ip link del lp0; sleep 0.5; start; plug
+	[ $first = apply ] && sh "$ROOTHALF" --apply
+	ip link set lp0 up; sleep 1.5
+	[ $first = daemon ] && { eq "$first first: it is listening" "$(port state)" listening; sh "$ROOTHALF" --apply; }
+	sleep 7
+	eq "$first first: frames that left" "$(rx)" 0
+	eq "$first first: state" "$(port state)" listener
+	eq "$first first: master" "$(port master)" "$DESK"
+	eq "$first first: block" "$(port block)" drop
+	eq "$first first: still listed" "$(listed)" 1
+done
 # THE READ-BACK IS A MEASUREMENT: a frame that goes round the drop is a fault.
 python3 - <<'PY'
 import socket
@@ -195,6 +216,13 @@ eq "block" "$(port block)" host
 eq "alias" "$(ip -d link show lp0 | sed -n 's/.*alias //p')" ""
 eq "fault" "$(port fault)" host-network
 port fault.text | grep -q "own network" && ok "text: $(port fault.text)" || bad "text: $(port fault.text)"
+# ITS ADDRESS GOES, as with a cable out or a lease that ended: it stays open, or DHCP could
+# never bring the address back.
+ip addr flush dev lp0; sleep 3
+eq "address gone: block" "$(port block)" host
+eq "address gone: drops" "$(tc filter show dev lp0 egress 2>/dev/null | grep -c 'action drop')" 0
+eq "address gone: REAC frames that left" "$(reac)" 0
+ip addr add 10.9.9.1/24 dev lp0
 unmaster; conf '[port lp0]' 'listener = no' '[segment lp0]' 'role = master'; sleep 9
 a=$(reac); [ "$a" -gt 5000 ] && ok "released and driving: $a REAC frames" || bad "not driving: $a frames"
 conf '[segment lp0]' 'role = master'; sleep 1.5; a=$(reac); sleep 1
@@ -206,6 +234,21 @@ sleep 5; b=$(reac); [ "$b" -gt $((a + 5000)) ] && ok "driving again" || bad "not
 master far0; sleep 4; a=$(reac); sleep 2
 eq "a second master came: REAC frames in 2 s" "$(( $(reac) - a ))" 0
 eq "reason" "$(port reason)" conflict
+unmaster; kill $CPID; stop; ip link del lp0; sleep 1
+
+echo "== NETWORKMANAGER'S, AND NO ADDRESS YET: a master is heard before the lease"
+conf ''; plug || exit 90; rm -f "$RT/n"
+$peer python3 "$RT/count.py" "$RT/n" & CPID=$!
+mkdir -p /run/NetworkManager/devices
+printf '[device]\nmanaged=true\n' >"/run/NetworkManager/devices/$(ip -o link show lp0 | cut -d: -f1)"
+start; ip link set lp0 up; sleep 0.5; master far0; sleep 7
+eq "state" "$(port state)" listener
+eq "block" "$(port block)" host
+eq "fault" "$(port fault)" host-network
+eq "drops" "$(tc filter show dev lp0 egress 2>/dev/null | grep -c 'action drop')" 0
+eq "REAC frames that left" "$(reac)" 0
+conf '[port lp0]' 'listener = yes'; sleep 3
+eq "set listener: block" "$(port block)" drop
 unmaster; kill $CPID; stop
 [ $FAIL = 0 ] || { echo "---- the daemon's journal"; tail -n 150 "$LOG"; }
 exit $FAIL

@@ -1059,7 +1059,7 @@ test('reac_listener_port_sends_nothing',
   suite : 'netns',
   is_parallel : false,
   args : [reac_pw_exe, courtship_probe, files('packaging/reac-pw-listener.sh')],
-  timeout : 300)
+  timeout : 420)
 
 # The root half on its own: the list, the drop and the mark over a replug, a release, a
 # removal and a damaged list.
