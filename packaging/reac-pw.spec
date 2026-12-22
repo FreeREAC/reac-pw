@@ -133,10 +133,10 @@ meson compile -C _build
 %install
 DESTDIR=%{buildroot} meson install -C _build
 # THE RPM OWNS THE UNIT. It ships reac-pw.service, a USER unit that reads the layered
-# ~/.config/reac-pw/ conf; a console that drives reac-pw drives this unit. No /etc/reac-pw:
-# nothing here is host-wide system config, every fact reac_conf.h reads is per-user
-# (%%h/.config/reac-pw/), by design (see reac-pw.env.example, and reac-pw.conf.example for
-# the ONE override file).
+# ~/.config/reac-pw/ conf; a console that drives reac-pw drives this unit. No configuration
+# in /etc/reac-pw: every fact reac_conf.h reads is per-user (%%h/.config/reac-pw/), by design
+# (see reac-pw.env.example, and reac-pw.conf.example for the ONE override file). That
+# directory holds only the list reac-pw-listener writes for the next boot.
 install -D -m0644 packaging/reac-pw.service %{buildroot}%{_userunitdir}/reac-pw.service
 install -D -m0644 packaging/90-reac-pw.preset %{buildroot}%{_userpresetdir}/90-reac-pw.preset
 install -D -m0755 packaging/reac-pw-safe-enable.sh %{buildroot}%{_libexecdir}/reac-pw/reac-pw-safe-enable.sh
@@ -153,6 +153,7 @@ install -D -m0644 packaging/90-reac-pw-nm-unmanaged.preset %{buildroot}%{_preset
 install -D -m0755 packaging/reac-pw-listener.sh %{buildroot}%{_prefix}/lib/reac-pw/reac-pw-listener
 # The interface-name check the two root scripts share, read from beside them.
 install -D -m0644 packaging/reac-pw-ifname.sh %{buildroot}%{_prefix}/lib/reac-pw/reac-pw-ifname.sh
+install -d -m0755 %{buildroot}%{_sysconfdir}/reac-pw
 install -D -m0644 packaging/reac-pw-listener.service %{buildroot}%{_unitdir}/reac-pw-listener.service
 install -D -m0644 packaging/90-reac-pw-listener.preset %{buildroot}%{_presetdir}/90-reac-pw-listener.preset
 install -D -m0644 packaging/70-reac-pw-listener.rules %{buildroot}%{_udevrulesdir}/70-reac-pw-listener.rules
