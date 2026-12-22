@@ -568,22 +568,35 @@ int reac_ptab_hosts_own(struct reac_ptab *ps, const char *ifname)
 
 /* ---- WHAT THE CONSOLE READS ---------------------------------------------------------- */
 
-static int port_fault(const struct reac_ptab_port *p, uint64_t now, char *out, size_t cap)
+/* What is wrong with this port: one word for the console, one sentence for a person. */
+static const char *port_fault(const struct reac_ptab_port *p, char *out, size_t cap)
 {
 	char mac[18], v[16];
 	const struct reac_port_master *m = NULL;
 	int stands = 0;
-	(void)now;
-	if (p->guard.state == REAC_PORT_IS_LISTENER) {
-		if (p->have_base && p->sent)
-			return snprintf(out, cap, "%llu frames left this port since it went silent",
-			                (unsigned long long)p->sent);
-		if (!p->latch_on && p->block_err)
-			return snprintf(out, cap, "the kernel's drop is missing: %s",
-			                strerror(-p->block_err));
-		if (p->lost)
-			return snprintf(out, cap, "the kernel's drop was removed %u time%s and put back",
-			                p->lost, p->lost == 1 ? "" : "s");
+	const int silent = p->guard.state == REAC_PORT_IS_LISTENER;
+	if (silent && p->in_use && !p->latch_on && p->guard.setting != REAC_PORT_LISTENER) {
+		/* The host's own frames leave a port that was left open for them. */
+		snprintf(out, cap, "the machine's own network is on this port: reac-pw is "
+		         "silent, other programs are not");
+		return "host-network";
+	}
+	if (silent) {
+		if (p->have_base && p->sent) {
+			snprintf(out, cap, "%llu frame%s left this port since it went silent",
+			         (unsigned long long)p->sent, p->sent == 1 ? "" : "s");
+			return "sent";
+		}
+		if (!p->latch_on && p->block_err) {
+			snprintf(out, cap, "the kernel's drop is missing: %s",
+			         strerror(-p->block_err));
+			return "drop-missing";
+		}
+		if (p->lost) {
+			snprintf(out, cap, "the kernel's drop was removed %u time%s and put back",
+			         p->lost, p->lost == 1 ? "" : "s");
+			return "drop-lost";
+		}
 		if (p->guard.reason == REAC_PORT_WHY_CONFLICT)
 			m = &p->guard.master;
 	}
@@ -594,11 +607,27 @@ static int port_fault(const struct reac_ptab_port *p, uint64_t now, char *out, s
 		m = &p->free_conflict;
 		stands = 1;
 	}
-	if (!m)
-		return snprintf(out, cap, "none");
+	if (!m) {
+		snprintf(out, cap, "none");
+		return "none";
+	}
 	mac_text(m->mac, mac);
-	return snprintf(out, cap, "a second master, %s (%s), where we were driving%s", mac,
-	                vlan_of(m->vid, v), stands ? "" : ": we stopped");
+	snprintf(out, cap, "a second master, %s (%s), where we were driving%s", mac,
+	         vlan_of(m->vid, v), stands ? "" : ": we stopped");
+	return "second-master";
+}
+
+/* The one master the row names: a second one first, so `fault` and `master` agree. */
+static const struct reac_port_master *port_master(const struct reac_ptab_port *p)
+{
+	if (p->guard.state == REAC_PORT_IS_LISTENER && p->guard.have_master)
+		return &p->guard.master;
+	for (int i = 0; i < p->n_vlan; i++)
+		if (p->vlan[i].conflict)
+			return &p->vlan[i].master;
+	if (p->free_conflict_ns)
+		return &p->free_conflict;
+	return p->n_vlan ? &p->vlan[0].master : NULL;
 }
 
 static void put(struct reac_roster_kv *kv, int *n, int max, int i, const char *field,
@@ -623,10 +652,7 @@ static int ports_kv(const struct reac_ptab *ps, struct reac_roster_kv *kv, int m
 		if (!p->name[0])
 			continue;
 		const int silent = p->guard.state == REAC_PORT_IS_LISTENER;
-		const struct reac_port_master *m =
-			silent && p->guard.have_master ? &p->guard.master
-			: p->n_vlan ? &p->vlan[0].master
-			: p->free_conflict_ns ? &p->free_conflict : NULL;
+		const struct reac_port_master *m = port_master(p);
 		put(kv, &n, max, i, "name", p->name);
 		put(kv, &n, max, i, "setting", reac_port_setting_name(p->guard.setting));
 		put(kv, &n, max, i, "state",
@@ -649,12 +675,8 @@ static int ports_kv(const struct reac_ptab *ps, struct reac_roster_kv *kv, int m
 		put(kv, &n, max, i, "sent", silent && p->have_base ? b : "none");
 		snprintf(b, sizeof b, "%llu", (unsigned long long)p->dropped);
 		put(kv, &n, max, i, "dropped", silent && p->latch_on ? b : "none");
-		port_fault(p, 0, b, sizeof b);
-		/* The host's own frames leave a port that was left open for them. */
-		if (silent && p->in_use && !p->latch_on && p->guard.setting != REAC_PORT_LISTENER)
-			snprintf(b, sizeof b, "the machine's own network is on this port: reac-pw is "
-			         "silent, other programs are not");
-		put(kv, &n, max, i, "fault", b);
+		put(kv, &n, max, i, "fault", port_fault(p, b, sizeof b));
+		put(kv, &n, max, i, "fault.text", b);
 		i++;
 	}
 	snprintf(b, sizeof b, "%d", i);

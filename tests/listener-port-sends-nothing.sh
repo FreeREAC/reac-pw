@@ -124,7 +124,8 @@ s.send(b"\xff"*6+b"\x02\0\0\0\0\x01"+b"\x88\xb5"+b"x"*46)
 PY
 sleep 2
 eq "one frame round the drop: sent" "$(port sent)" 1
-port fault | grep -q "^1 frames left" && ok "fault: $(port fault)" || bad "fault: $(port fault)"
+eq "one frame round the drop: fault" "$(port fault)" sent
+port fault.text | grep -q "^1 frames\? left" && ok "text: $(port fault.text)" || bad "text: $(port fault.text)"
 # THE CONTROL: the same count and the same sender, once the operator releases the port.
 a=$(rx); conf '[port lp0]' 'listener = no'; sleep 7
 n=$(( $(rx) - a )); [ "$n" -gt 50 ] && ok "released: $n frames left, so the count sees them" \
@@ -165,7 +166,8 @@ a=$(rx); [ "$a" -gt 5000 ] && ok "driving: $a frames" || bad "not driving: $a fr
 master far0; sleep 7
 a=$(rx); sleep 2; eq "after a master came: frames that left in 2 s" "$(( $(rx) - a ))" 0
 eq "reason" "$(port reason)" conflict
-port fault | grep -q "second master, $DESK" && ok "fault: $(port fault)" || bad "fault: $(port fault)"
+eq "fault" "$(port fault)" second-master
+port fault.text | grep -q "second master, $DESK" && ok "text: $(port fault.text)" || bad "text: $(port fault.text)"
 unmaster; stop; ip link del lp0; sleep 1
 
 # THE MACHINE'S OWN NETWORK PORT carries no drop, so here reac-pw's own silence is on its
@@ -191,7 +193,8 @@ eq "state" "$(port state)" listener
 eq "block" "$(port block)" host
 # A `reac-pw:` alias here would take the machine's own network off NetworkManager.
 eq "alias" "$(ip -d link show lp0 | sed -n 's/.*alias //p')" ""
-port fault | grep -q "own network" && ok "fault: $(port fault)" || bad "fault: $(port fault)"
+eq "fault" "$(port fault)" host-network
+port fault.text | grep -q "own network" && ok "text: $(port fault.text)" || bad "text: $(port fault.text)"
 unmaster; conf '[port lp0]' 'listener = no' '[segment lp0]' 'role = master'; sleep 9
 a=$(reac); [ "$a" -gt 5000 ] && ok "released and driving: $a REAC frames" || bad "not driving: $a frames"
 conf '[segment lp0]' 'role = master'; sleep 1.5; a=$(reac); sleep 1

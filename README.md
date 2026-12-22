@@ -173,7 +173,8 @@ stops and the port becomes a Listener.
 The `reac-pw` node carries `reac.port.<i>.*` for every port: its setting and state, whose
 master it is, whether the drop is in the kernel (`block`), how many frames left the port
 since it went silent (`sent`, from the kernel's counter, 0 on a silent port) and how many
-were dropped. `fault` is `none`, or says what is wrong.
+were dropped. `fault` is `none` or one word (`sent`, `drop-missing`, `drop-lost`,
+`second-master`, `host-network`), and `fault.text` says it in a sentence.
 
 - **The machine's own network port** is not cut off: reac-pw is silent there, other programs
   are not, and `fault` says so. Only `listener = yes` puts the drop on it.

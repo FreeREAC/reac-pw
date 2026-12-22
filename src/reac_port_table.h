@@ -114,7 +114,7 @@ int  reac_ptab_blocked(struct reac_ptab *ps, const char *ifname);
 int  reac_ptab_hosts_own(struct reac_ptab *ps, const char *ifname);
 
 /* What changed in `reac.port.*` since the last commit, for the roster node. */
-#define REAC_PTAB_KV_MAX (REAC_PTAB_MAX * 11 + 1)
+#define REAC_PTAB_KV_MAX (REAC_PTAB_MAX * 12 + 1)
 int  reac_ptab_delta(struct reac_ptab *ps, struct reac_roster_kv *kv, int max);
 void reac_ptab_commit(struct reac_ptab *ps, const struct reac_roster_kv *kv, int n);
 void reac_ptab_forget(struct reac_ptab *ps);

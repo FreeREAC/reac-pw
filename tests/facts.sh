@@ -9,7 +9,7 @@ eval "$(python3 "$(dirname "${BASH_SOURCE[0]}")/../tools/facts.py" env)" || {
 
 # free_ports <home> <nic>...: the operator's "nothing is ever latched here" for each port, for a
 # test whose SUBJECT is what the daemon does beside a master. By default a port with a master on
-# it becomes a Listener (openmixer 2026-08-20-reac-master-arbitration.md §2d) and no role is ever
+# it becomes a Listener (openmixer's REAC master arbitration, 2d) and no role is ever
 # taken; tests/listener-port-sends-nothing.sh holds that default. A drop-in of its own, so a test
 # that rewrites reac-pw.conf keeps it.
 free_ports() {
