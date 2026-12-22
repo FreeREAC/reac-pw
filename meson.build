@@ -662,6 +662,18 @@ port_policy_test = executable('test_reac_port_policy',
   dependencies : [libreac_dep])
 test('reac_port_policy', port_policy_test)
 
+port_guard_test = executable('test_reac_port_guard',
+  ['tests/test_reac_port_guard.c', 'src/reac_port_guard.c', 'src/reac_port_policy.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep])
+test('reac_port_guard', port_guard_test)
+
+port_ear_test = executable('test_reac_port_ear',
+  ['tests/test_reac_port_ear.c', 'src/reac_port_ear.c', 'src/reac_own_macs.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, libreac_transport_dep])
+test('reac_port_ear', port_ear_test)
+
 # --- unit test: the ROSTER's prop grammar and its DELTA ------------------------
 # The second amendment took the zero-port node off the graph and NAMED what it cost: an
 # empty segment has no row on the console at all. This node is that row, and the subject
