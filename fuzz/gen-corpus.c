@@ -354,6 +354,115 @@ static void params_int(struct g *g)
 	tail(g);
 }
 
+/* ---- fuzz_saved: [flags][cells][channel, param, value]...[text] ------------------------ */
+
+#define SEALED 1            /* the harness ends the text with its checksum */
+#define BOX_1 "box 00:40:ab:01:02:03 "
+#define BOX_2 "box 00:40:ab:0a:0b:0c "
+#define FILE_1 "reac-pw-headamp 1\n"
+
+/* One configured cell, or none with a param of -1. */
+struct conf {
+	int ch, param, value;
+};
+static const struct conf NO_CONF = { 0, -1, 0 };
+
+static void saved(const char *name, unsigned flags, struct conf a, struct conf b, const char *text)
+{
+	struct g g = { .n = 0 };
+	put8(&g, flags);
+	put8(&g, (unsigned)((a.param >= 0) + (b.param >= 0)));
+	for (int i = 0; i < 2; i++) {
+		const struct conf c = i ? b : a;
+		if (c.param < 0)
+			continue;
+		put8(&g, (unsigned)c.ch);
+		put8(&g, (unsigned)c.param);
+		put8(&g, (unsigned)c.value);
+	}
+	puts_(&g, text);
+	emit("saved", name, &g);
+}
+
+/* A file of `n` boxes, a cell on each. */
+static void saved_boxes(const char *name, int n)
+{
+	char text[1024];
+	size_t at = (size_t)snprintf(text, sizeof text, FILE_1);
+	for (int i = 1; i <= n; i++)
+		at += (size_t)snprintf(text + at, sizeof text - at, "box 00:40:ab:00:00:%02x 35:0=1\n", i);
+	snprintf(text + at, sizeof text - at, "conf \n");
+	saved(name, SEALED, NO_CONF, NO_CONF, text);
+}
+
+static void gen_saved(void)
+{
+	const struct conf no = NO_CONF;
+	static const char TWO[] = FILE_1 BOX_1 "35:0=1,35:2=42,36:1=0\n" BOX_2 "35:0=0\nconf 35:2=20\n";
+
+	/* a file of two boxes and a configured gain, started with nothing configured; the same
+	 * with one bit of a value changed after the sum was made; and cut short by a byte */
+	saved("two-boxes", SEALED, no, no, TWO);
+	saved("one-bit", 0, no, no,
+	      FILE_1 BOX_1 "35:0=0,35:2=42,36:1=0\n" BOX_2 "35:0=0\nconf 35:2=20\nsum 1a08ad6d\n");
+	saved("cut-short", 0, no, no,
+	      FILE_1 BOX_1 "35:0=1,35:2=42,36:1=0\n" BOX_2 "35:0=0\nconf 35:2=20\nsum 1a08ad6d");
+	saved_boxes("eight-boxes", 8);
+	saved_boxes("nine-boxes", 9);
+
+	/* no file yet, and two configured cells; and a file that is not this daemon's */
+	saved("first-start", 0, (struct conf){ 35, 2, 20 }, (struct conf){ 41, 1, 1 }, "");
+	saved("not-ours", SEALED, no, no, "another-daemon 1\nconf \n");
+	saved("no-version", SEALED, no, no, "reac-pw-headamp \nconf \n");
+	saved("version-two", SEALED, no, no, "reac-pw-headamp 2\nconf \n");
+	saved("version-01", SEALED, no, no, "reac-pw-headamp 01\nconf \n");
+	saved("version-0002", SEALED, no, no, "reac-pw-headamp 0002\nconf \n");
+	saved("only-a-version", 0, no, no, FILE_1);
+
+	/* values a send table refuses, the first also in a file whose sum is wrong: then the
+	 * sum is what is said */
+	saved("gain-56", SEALED, no, no, FILE_1 BOX_1 "35:2=56\nconf \n");
+	saved("gain-56-sum-wrong", 0, no, no, FILE_1 BOX_1 "35:2=56\nconf \nsum 00000000\n");
+	saved("pad-two", SEALED, no, no, FILE_1 BOX_1 "35:1=2\nconf \n");
+	saved("channel-48", SEALED, no, no, FILE_1 BOX_1 "48:0=1\nconf \n");
+	saved("param-three", SEALED, no, no, FILE_1 BOX_1 "35:3=1\nconf \n");
+	saved("value-257", SEALED, no, no, FILE_1 BOX_1 "35:0=257\nconf \n");
+	saved("value-1000", SEALED, no, no, FILE_1 BOX_1 "35:0=1000\nconf \n");
+	saved("configured-gain-56", SEALED, no, no, FILE_1 "conf 35:2=56\n");
+	saved("good-then-bad", SEALED, no, no, FILE_1 BOX_1 "35:0=1\n" BOX_2 "35:2=56\nconf \n");
+
+	/* other spellings of a table: each is refused */
+	saved("capital-address", SEALED, no, no, FILE_1 "box 00:40:AB:01:02:03 35:0=1\nconf \n");
+	saved("address-with-dashes", SEALED, no, no, FILE_1 "box 00-40-ab-01-02-03 35:0=1\nconf \n");
+	saved("no-address", SEALED, no, no, FILE_1 "box 00:00:00:00:00:00 35:0=1\nconf \n");
+	saved("address-cut-short", SEALED, no, no, FILE_1 "box 00:40:ab");
+	saved("box-twice", SEALED, no, no, FILE_1 BOX_1 "35:0=1\n" BOX_1 "36:0=1\nconf \n");
+	saved("box-with-no-cell", SEALED, no, no, FILE_1 BOX_1 "\nconf \n");
+	saved("cells-out-of-order", SEALED, no, no, FILE_1 BOX_1 "36:0=1,35:0=1\nconf \n");
+	saved("cell-twice", SEALED, no, no, FILE_1 BOX_1 "35:0=0,35:0=1\nconf \n");
+	saved("leading-zero", SEALED, no, no, FILE_1 BOX_1 "035:0=1\nconf \n");
+	saved("comma-at-the-end", SEALED, no, no, FILE_1 BOX_1 "35:0=1,\nconf \n");
+	saved("no-value", SEALED, no, no, FILE_1 BOX_1 "35:0=\nconf \n");
+	saved("no-param", SEALED, no, no, FILE_1 BOX_1 "35:=1\nconf \n");
+	saved("no-channel", SEALED, no, no, FILE_1 BOX_1 ":0=1\nconf \n");
+	saved("no-configured-line", SEALED, no, no, FILE_1 BOX_1 "35:0=1\n");
+	saved("a-line-after", SEALED, no, no, FILE_1 BOX_1 "35:0=1\nconf \nmore\n");
+	saved("no-newline", SEALED, no, no, FILE_1 BOX_1 "35:0=1\nconf 35:0=1");
+
+	/* who wins. 48 V is stored on for the first box and off for the second; the start
+	 * configures it off for the first time, or on where it was off, or as it was; it takes
+	 * the last cell a box had; and it names a cell no table has, and one cell twice */
+	saved("configured-new", SEALED, (struct conf){ 35, 0, 0 }, no, TWO);
+	saved("configured-changed", SEALED, (struct conf){ 35, 2, 7 }, no, TWO);
+	saved("configured-changed-second", SEALED, (struct conf){ 36, 0, 1 }, no,
+	      FILE_1 BOX_1 "35:0=1\n" BOX_2 "36:0=0\nconf \n");
+	saved("configured-as-it-was", SEALED, (struct conf){ 35, 2, 20 }, no, TWO);
+	saved("configured-last-cell", SEALED, (struct conf){ 35, 0, 1 }, no,
+	      FILE_1 BOX_1 "35:0=0\n" BOX_2 "36:0=1\nconf \n");
+	saved("configured-no-such-cell", SEALED, (struct conf){ 48, 0, 1 }, (struct conf){ 35, 2, 56 }, TWO);
+	saved("configured-twice", SEALED, (struct conf){ 40, 2, 3 }, (struct conf){ 40, 2, 9 }, TWO);
+}
+
 /* ---- fuzz_rate: [flags][mask][buflen][u32 other][object] ------------------------------- */
 
 static void rate(const char *name, unsigned flags, unsigned mask, unsigned buflen,
@@ -1347,6 +1456,7 @@ int main(int argc, char **argv)
 	}
 	gen_pin();
 	gen_headamp();
+	gen_saved();
 	gen_rate();
 	gen_role();
 	gen_qdisc();

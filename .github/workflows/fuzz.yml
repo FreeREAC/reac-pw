@@ -13,9 +13,9 @@
 #
 # libreac IS THE PUBLISHED PACKAGE, as in test.yml: `dnf builddep packaging/reac-pw.spec`
 # installs its -devel packages from the OpenMixer channel, in the range the spec declares,
-# and most harnesses use only their headers. The port ear and the knock link the library, as
-# the daemon does; no libreac source is fetched to compile it in, and the package has no
-# static library, so those two have no static build here.
+# and most harnesses use only their headers. The stored preamp values, the port ear and the
+# knock link the library, as the daemon does; no libreac source is fetched to compile it in,
+# and the package has no static library, so those three have no static build here.
 
 name: fuzz
 
@@ -31,7 +31,7 @@ jobs:
   fuzz:
     name: fuzz the config, control, netlink and wire readers
     runs-on: ubuntu-latest
-    # a backstop: fuzz-run spends 60 s on each of nine harnesses and the rest runs seeds
+    # a backstop: fuzz-run spends 60 s on each of ten harnesses and the rest runs seeds
     # only, so the job ends well inside it
     timeout-minutes: 40
     container:

@@ -1,0 +1,17 @@
+Breaks the check of fuzz/fuzz_saved.c:310 (an address in another spelling is read as another box).
+Caught by the seed input "capital-address" of fuzz_saved.
+
+diff --git a/src/reac_headamp_saved.c b/src/reac_headamp_saved.c
+index e84fbe0..21612a9 100644
+--- a/src/reac_headamp_saved.c
++++ b/src/reac_headamp_saved.c
+@@ -157,9 +157,6 @@ enum reac_headamp_saved_fault reac_headamp_saved_parse(const char *text, size_t
+ 	 * comma too many, a box with no cell or one more than a bank holds, a capital in an
+ 	 * address or a line after the last: each is a text this module does not write, and one
+ 	 * comparison refuses them all. */
+-	if (reac_headamp_saved_render(&b, again, sizeof again) != len ||
+-	    memcmp(again, text, len) != 0)
+-		return REAC_HEADAMP_SAVED_DAMAGED;
+ 	*out = b;
+ 	return REAC_HEADAMP_SAVED_OK;
+ }
