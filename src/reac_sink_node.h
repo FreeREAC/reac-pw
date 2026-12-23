@@ -115,6 +115,10 @@ struct reac_sink_cfg {
 	 * retired: a box on M grants a SLAVE and never announces, so what reaches its
 	 * outputs is an upstream at ITS width, unicast to it (DESIGN.md 0.5.6). */
 	struct reac_ring *upstream_ring;
+	/* Where the slave reads how much one graph cycle puts into that ring, in samples
+	 * (reac_slave.graph_quantum): it keeps the ring as short as that allows. Written by
+	 * the RT thread. NULL = nobody asks. */
+	_Atomic uint32_t *upstream_quantum;
 	/* WHAT THE BOX ANSWERED THE KNOCK WITH (#40, reac_knock_wire.h). A cold box answers
 	 * one complete scene transfer with its declaration, ONCE, and then waits for the
 	 * ENROLL of the master it reported to; the knock's master is not the pacer's, so the

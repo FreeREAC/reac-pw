@@ -319,6 +319,7 @@ struct reac_sink_node {
 	/* 0.5.6: the slave's upstream carrier. Non-NULL = no pacer, no socket; process()
 	 * writes planar PCM here and reac_slave puts it on the wire. */
 	struct reac_ring *upstream_ring;
+	_Atomic uint32_t *upstream_quantum;   /* the slave's graph_quantum, or NULL */
 	/* Cycles on_process skipped because the stream buffer was not what it needs
 	 * (reac_rt_planes.h). RT increments, main reads (reac_sink_node_bad_buffers). */
 	_Atomic uint32_t rt_bad_buffers;

@@ -40,6 +40,9 @@ int main(int argc, char **argv)
 		n->chan_cur[i] = 1.0f;
 	}
 	n->upstream_ring = &ring;
+	_Atomic uint32_t quantum;
+	atomic_init(&quantum, 0);
+	n->upstream_quantum = &quantum;
 	n->rate_match = &rm;
 	n->position = &p;
 	n->stream = (struct pw_stream *)&p;   /* only ever handed to the stubs */
@@ -101,6 +104,12 @@ int main(int argc, char **argv)
 	if (deepest > 4 * FX_FLOATS) {
 		fprintf(stderr, "FAIL: the ring is meant to stay near two quanta (%u samples)\n",
 		        2 * FX_FLOATS);
+		bad = 1;
+	}
+	/* And the slave is told how much one cycle brings. */
+	uint32_t q = atomic_load(&quantum);
+	if (q + 1 < FX_FLOATS || q > FX_FLOATS + 1) {
+		fprintf(stderr, "FAIL: the slave is told a quantum of %u, it is %u\n", q, FX_FLOATS);
 		bad = 1;
 	}
 	/* The ratio is the wire's rate, to 20 ppm. */
