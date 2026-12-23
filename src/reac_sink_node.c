@@ -37,6 +37,7 @@
 #include <spa/node/io.h>   /* struct spa_io_rate_match + SPA_IO_RateMatch */
 #include "reac_headamp_prop.h"   /* live head-amp control parse */
 #include "reac_headamp_state.h"  /* the head-amp door's READ side: asserted + refusal */
+#include "reac_headamp_store.h"  /* ... and where an accepted cell is kept */
 #include "reac_rate_cfg.h"       /* live reac.cfg.rate parse + decision core */
 #include "reac_facts_pw.h"       /* the protocol's numbers, from their one declaration */
 #include "reac_sink_format.h"    /* the Format pod + renegotiate decision (#4.3) */
@@ -201,25 +202,28 @@ struct reac_sink_node {
 	 * sink_publish_headamp_props stamps it, both on the loop thread, so plain
 	 * fields are enough and no second copy of the send table crosses to RT.
 	 *
-	 * ha_asserted mirrors the cells the door ACCEPTED and the pacer TOOK.
-	 * One writer, sink_headamp_send: a cell enters it only when
-	 * reac_pacer_headamp_set returned 1 for it, so it cannot drift from the table
-	 * the pacer re-pushes at establishment. It survives a box drop deliberately —
-	 * that table is exactly
-	 * what a re-establishment replays, so clearing it would erase the thing the
-	 * replay is for.
+	 * ha_asserted mirrors the cells the door ACCEPTED and the pacer TOOK, box by box:
+	 * a copy of the pacer's own bank, which is the pacer thread's. It starts from the
+	 * same values and has one writer, sink_headamp_send: a cell enters it only when
+	 * reac_pacer_headamp_set returned 1 for it, so it cannot drift from the tables
+	 * the pacer sends at establishment. A box's cells survive its drop deliberately —
+	 * they are what is sent to it when it is back, and to no other box.
+	 * ha_box is the box last seen on the segment (packed; 0 = none since the start),
+	 * and reac.headamp.asserted is its table.
 	 *
 	 * ha_write_refused is the LAST WRITE's outcome and only ever carries
 	 * NONE / BAD_KEY / OUT_OF_RANGE; the capability codes (no-box, box-master,
 	 * no-base) are recomputed on every publish from the segment's live facts,
 	 * because they are true whether or not anybody has written.
 	 * *_last are the shadows, seeded to values no real answer equals. */
-	struct reac_headamp_asserted ha_asserted;
+	struct reac_headamp_bank ha_asserted;
+	uint64_t ha_box;
 	/* The accepted cells the pacer's command ring had no room for (it holds
-	 * REAC_HEADAMP_CMD_RING between two frames). They are in no send table yet, so
-	 * they are not in ha_asserted either; sink_headamp_flush hands them over at the
-	 * next publish. MAIN-LOOP-only. */
-	struct reac_headamp_asserted ha_waiting;
+	 * REAC_HEADAMP_CMD_RING between two frames), under the box each is for. They are
+	 * in no send table yet, so they are not in ha_asserted either; sink_headamp_flush
+	 * hands them over at the next publish. MAIN-LOOP-only. */
+	struct reac_headamp_bank ha_waiting;
+	struct reac_headamp_store *ha_store;   /* reac_sink_cfg.headamp_store */
 	enum reac_headamp_refuse ha_write_refused;
 	enum reac_headamp_refuse ha_refused_last;
 	const char *ha_state_last;
@@ -910,7 +914,12 @@ static enum reac_headamp_refuse sink_headamp_capability(struct reac_sink_node *n
 	const struct reac_box_model *bm = sink_box_row(n);
 	int base = atomic_load_explicit(&n->pacer.recognized_headamp_base,
 	                                memory_order_acquire);
-	return reac_headamp_cfg_decide(0, bm ? bm->in_ch : 0, base);
+	enum reac_headamp_refuse r = reac_headamp_cfg_decide(0, bm ? bm->in_ch : 0, base);
+	/* A CELL IS SET ON A BOX, so there is no door before there is one: a box pinned by
+	 * --box, or one that declared itself and has not joined, has no address to keep the
+	 * cell under. The door opens at the join, and a client is told by the state. */
+	return r == REAC_HEADAMP_REFUSE_NONE && !reac_pacer_box_mac48(&n->pacer)
+	       ? REAC_HEADAMP_REFUSE_NO_BOX : r;
 }
 
 /* MAIN LOOP: a controller changed our node params. We only care about node-global
@@ -983,20 +992,25 @@ static void on_param_changed(void *data, uint32_t id, const struct spa_pod *para
  * over at the next publish; a cell written again while it waits is replaced, so the
  * newest value is the only one that goes to the wire. MAIN LOOP only.
  *
- * Before: the door accepted the cell (reac_headamp_prop_parse_result's bounds).
+ * Before: the door accepted the cell (reac_headamp_prop_parse_result's bounds); mac48 is
+ *         the box it is for, not 0.
  * After:  returns 1 and the cell is in ha_asserted and queued for the send table, or
- *         returns 0 and the cell is in ha_waiting and in neither of the other two. */
-static int sink_headamp_send(struct reac_sink_node *n, uint8_t ch, uint8_t param,
-                             uint8_t value)
+ *         returns 0 and the cell is in ha_waiting and in neither of the other two. In both
+ *         cases ha_store has it: a cell that waits when the daemon stops was still set. */
+static int sink_headamp_send(struct reac_sink_node *n, uint64_t mac48, uint8_t ch,
+                             uint8_t param, uint8_t value)
 {
-	if (ch >= REAC_HEADAMP_MAX_CH || param >= REAC_HEADAMP_NPARAMS)
+	if (!reac_headamp_cell_ok(ch, param, value))
 		return 0;
-	n->ha_waiting.set[ch][param] = 0;
-	if (reac_pacer_headamp_set(&n->pacer, ch, param, value)) {
-		reac_headamp_asserted_set(&n->ha_asserted, ch, param, value);
+	reac_headamp_store_note(n->ha_store, mac48, ch, param, value);
+	for (int i = 0; i < n->ha_waiting.n; i++)
+		if (n->ha_waiting.box[i].mac48 == mac48)
+			n->ha_waiting.box[i].own.set[ch][param] = 0;
+	if (reac_pacer_headamp_set(&n->pacer, mac48, ch, param, value) == 1) {
+		reac_headamp_bank_set(&n->ha_asserted, mac48, ch, param, value);
 		return 1;
 	}
-	reac_headamp_asserted_set(&n->ha_waiting, ch, param, value);
+	reac_headamp_bank_set(&n->ha_waiting, mac48, ch, param, value);
 	return 0;
 }
 
@@ -1007,14 +1021,39 @@ static int sink_headamp_send(struct reac_sink_node *n, uint8_t ch, uint8_t param
  * After: every cell that left ha_waiting is in ha_asserted and queued for the send table. */
 static void sink_headamp_flush(struct reac_sink_node *n)
 {
-	if (!n->pacer_open)
+	if (!n->pacer_open || !n->ha_waiting.n)
 		return;
-	for (int ch = 0; ch < REAC_HEADAMP_MAX_CH; ch++)
-		for (int p = 0; p < REAC_HEADAMP_NPARAMS; p++)
-			if (n->ha_waiting.set[ch][p] &&
-			    !sink_headamp_send(n, (uint8_t)ch, (uint8_t)p,
-			                       n->ha_waiting.value[ch][p]))
-				return;
+	const struct reac_headamp_bank w = n->ha_waiting;   /* a refused cell goes back into it */
+	for (int i = 0; i < w.n; i++)
+		for (int ch = 0; ch < REAC_HEADAMP_MAX_CH; ch++)
+			for (int p = 0; p < REAC_HEADAMP_NPARAMS; p++)
+				if (w.box[i].own.set[ch][p] &&
+				    !sink_headamp_send(n, w.box[i].mac48, (uint8_t)ch, (uint8_t)p,
+				                       w.box[i].own.value[ch][p]))
+					return;
+	memset(&n->ha_waiting, 0, sizeof n->ha_waiting);
+}
+
+/* ANOTHER BOX ON THE SEGMENT, said once. MAIN LOOP only, on every publish.
+ *
+ * After: ha_box is the box that is there, or the last one that was. */
+static void sink_headamp_follow_box(struct reac_sink_node *n)
+{
+	const uint64_t box = reac_pacer_box_mac48(&n->pacer);
+	uint8_t m[6];
+
+	if (!box || box == n->ha_box)
+		return;
+	n->ha_box = box;
+	if (!n->ha_asserted.n)
+		return;                          /* nothing was ever set on any box */
+	reac_mac48_unpack(box, m);
+	fprintf(stderr, "reac-pw: head-amp: box %02x:%02x:%02x:%02x:%02x:%02x %s\n",
+	        m[0], m[1], m[2], m[3], m[4], m[5],
+	        reac_headamp_bank_box(&n->ha_asserted, box)
+	        ? "is sent the 48 V, pad and gain that were set on it"
+	        : "is not a box these values were set on: it is sent none of them. 48 V is off "
+	          "on every input the configuration does not name, until a client sets it");
 }
 
 /* THE SEGMENT'S WRITE DOOR: the reac.headamp.* / reac.cfg.rate / reac.cfg.role
@@ -1047,11 +1086,13 @@ static void sink_door_assert(struct reac_sink_node *n, const struct spa_pod *par
 	int nha = reac_headamp_prop_parse_result(param, ha,
 	                                         (int)(sizeof ha / sizeof ha[0]), &hres);
 	if (hres.keys > 0) {
-		if (sink_headamp_capability(n) == REAC_HEADAMP_REFUSE_NONE) {
+		/* THE BOX IS READ ONCE, for every cell of the write. */
+		const uint64_t box = reac_pacer_box_mac48(&n->pacer);
+		if (sink_headamp_capability(n) == REAC_HEADAMP_REFUSE_NONE && box) {
 			n->ha_write_refused = hres.refusal;
 			int waiting = 0;
 			for (int i = 0; i < nha; i++)
-				waiting += !sink_headamp_send(n, ha[i].ch, ha[i].param,
+				waiting += !sink_headamp_send(n, box, ha[i].ch, ha[i].param,
 				                              ha[i].value);
 			if (waiting)
 				fprintf(stderr, "reac-pw: head-amp: %d of the %d cells of one write "
@@ -1638,16 +1679,18 @@ static void sink_publish_role_props(struct reac_sink_node *n)
  * are constants seeded at node creation and are not re-stamped here
  * (update_properties merges — an untouched key persists).
  *
- * WHAT IT DOES NOT DO: clear `asserted` when a box drops. That table is precisely
- * what the pacer replays at the next establishment, so it outlives the box, and
- * `state` going `unavailable` beside it is what says the cells are not currently
- * reaching anything. */
+ * `asserted` IS ONE BOX'S TABLE: the box that is there. When it drops, its table stays,
+ * because it is what the pacer sends when that box is back, and `state` going
+ * `unavailable` beside it is what says the cells are not currently reaching anything.
+ * Another box in its place has its own table, and `asserted` is that one from then on.
+ * Before any box it is the configured table. */
 static void sink_publish_headamp_props(struct reac_sink_node *n)
 {
 	if (!sink_has_door(n))
 		return;
 
 	sink_headamp_flush(n);   /* before the render: what goes over now is asserted now */
+	sink_headamp_follow_box(n);
 
 	enum reac_headamp_refuse cap = sink_headamp_capability(n);
 	enum reac_headamp_refuse refused =
@@ -1657,7 +1700,9 @@ static void sink_publish_headamp_props(struct reac_sink_node *n)
 		: REAC_HEADAMP_STATE_UNAVAILABLE;
 
 	char asserted[REAC_HEADAMP_ASSERTED_MAX];
-	reac_headamp_asserted_render(&n->ha_asserted, asserted, sizeof asserted);
+	struct reac_headamp_cells ha_cells;
+	reac_headamp_bank_cells(&n->ha_asserted, n->ha_box, &ha_cells);
+	reac_headamp_asserted_render(&ha_cells, asserted, sizeof asserted);
 
 	if (refused == n->ha_refused_last && state == n->ha_state_last &&
 	    strcmp(asserted, n->ha_asserted_last) == 0)
@@ -2318,7 +2363,9 @@ static int sink_open_filter(struct reac_sink_node *n, const char *label)
 	snprintf(ha_sens_max, sizeof ha_sens_max, "%d", REAC_HEADAMP_SENS_MAX);
 	enum reac_headamp_refuse ha_seed_cap = sink_headamp_capability(n);
 	char ha_seed_asserted[REAC_HEADAMP_ASSERTED_MAX];
-	reac_headamp_asserted_render(&n->ha_asserted, ha_seed_asserted,
+	struct reac_headamp_cells ha_seed_cells;
+	reac_headamp_bank_cells(&n->ha_asserted, n->ha_box, &ha_seed_cells);
+	reac_headamp_asserted_render(&ha_seed_cells, ha_seed_asserted,
 	                             sizeof ha_seed_asserted);
 
 
@@ -2549,8 +2596,7 @@ struct reac_sink_node *reac_sink_node_new(struct pw_loop *loop,
 		.console = REAC_CONSOLE_CFG_IDLE,
 	};
 	pcfg.console.pace_code = cfg->pace_code;
-	pcfg.headamps = cfg->headamps;        /* master head-amp DMX table (may be NULL) */
-	pcfg.n_headamps = cfg->n_headamps;
+	pcfg.headamps = cfg->headamps;        /* master head-amp values (may be NULL) */
 	pcfg.clock_follow = cfg->clock_follow;   /* #75; 0 = free-run exactly as before */
 	pcfg.rate_asserted = cfg->rate_asserted; /* the source label starts truthful */
 	pcfg.catchup_max_slots = cfg->catchup_max_slots;  /* 0 = the measured default */
@@ -2664,9 +2710,9 @@ struct reac_sink_node *reac_sink_node_new(struct pw_loop *loop,
 	 * wire from the first establishment — a readback silent about a lit 48 V pin.
 	 * Below the early return, so it mirrors only a table that actually has a pacer
 	 * to put it on the wire. */
-	for (int i = 0; i < cfg->n_headamps; i++)
-		reac_headamp_asserted_set(&n->ha_asserted, cfg->headamps[i].ch,
-		                          cfg->headamps[i].param, cfg->headamps[i].value);
+	n->ha_store = cfg->headamp_store;
+	if (cfg->headamps)
+		n->ha_asserted = *cfg->headamps;
 
 
 	/* Badge-prop shadows for the (yet-to-exist) filter. Seeded to the baseline so the

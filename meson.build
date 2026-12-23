@@ -181,6 +181,8 @@ reac_pw_src = [
   'src/reac_node_recover.c',
   'src/reac_headamp_prop.c',
   'src/reac_headamp_state.c',
+  'src/reac_headamp_saved.c',
+  'src/reac_headamp_store.c',
   'src/reac_rate_cfg.c',
   'src/reac_role_cfg.c',
   'src/reac_sink_format.c',
@@ -289,7 +291,8 @@ rt_plane_objs_common = [
   'src/reac_knobs.c', 'src/reac_box_pin.c', 'src/reac_rx_bind.c', 'src/reac_watch.c',
   'src/reac_wake.c', 'src/reac_knock_wire.c', 'src/reac_link_owner.c',
   'src/reac_empty_master.c', 'src/reac_node_recover.c', 'src/reac_headamp_prop.c',
-  'src/reac_headamp_state.c', 'src/reac_rate_cfg.c', 'src/reac_role_cfg.c',
+  'src/reac_headamp_state.c', 'src/reac_headamp_saved.c', 'src/reac_headamp_store.c',
+  'src/reac_rate_cfg.c', 'src/reac_role_cfg.c',
   'src/reac_sink_format.c', 'src/reac_node_ensure.c', 'src/reac_node_graph.c',
   'src/reac_knock_credit.c', 'src/reac_box_row.c', 'src/reac_lat.c', 'src/reac_gain.c',
   'src/reac_qdisc.c', 'src/reac_link_alias.c', 'src/reac_nl.c', 'src/reac_served_mark.c',
@@ -1979,6 +1982,24 @@ headamp_state_test = executable('test_reac_headamp_state',
   include_directories : src_inc,
   dependencies : [libreac_dep, libreac_transport_dep, threads_dep, m_dep, spa_dep])
 test('reac_headamp_state', headamp_state_test)
+
+# --- unit tests: the preamp values over a restart of the daemon ------------------
+# reac_headamp_saved: the text one segment's values are kept in (every text the daemon does
+# not write itself is refused, whole, with its reason) and who wins, stored or configured.
+# reac_headamp_store: the disk. When a write starts, that the main loop does not wait for a
+# disk that stops, and what a disk that fails, a file that is not ours and no directory do.
+headamp_saved_test = executable('test_reac_headamp_saved',
+  ['tests/test_reac_headamp_saved.c', 'src/reac_headamp_saved.c',
+   'src/reac_headamp_state.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, libreac_transport_dep, spa_dep])
+test('reac_headamp_saved', headamp_saved_test)
+headamp_store_test = executable('test_reac_headamp_store',
+  ['tests/test_reac_headamp_store.c', 'src/reac_headamp_store.c',
+   'src/reac_headamp_saved.c', 'src/reac_headamp_state.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, libreac_transport_dep, threads_dep, spa_dep])
+test('reac_headamp_store', headamp_store_test)
 
 # --- unit test: the LIVE head-amp control handoff (#203) -----------------------
 # The lock-free SPSC command ring + drain that carries a per-channel change from

@@ -69,9 +69,12 @@ struct reac_sink_cfg {
 	const char *inst;         /* per-instance node suffix -> "reac-playback.<inst>"
 	                           * so one master per REAC VLAN coexists. NULL = bare. */
 	const char *label;        /* operator box name for the node description        */
-	/* Optional MASTER head-amp send table, forwarded to the pacer. */
-	const struct reac_headamp_setting *headamps;
-	int n_headamps;
+	/* Optional MASTER head-amp values, for every box and for each one known, copied by
+	 * the pacer. */
+	const struct reac_headamp_bank *headamps;
+	/* Where a cell the door accepts is kept past this node (reac_headamp_store.h), or NULL
+	 * for nowhere. It outlives the node, and the table above already holds what is in it. */
+	struct reac_headamp_store *headamp_store;
 	/* Clock discipline (#75), forwarded to the pacer. 0 = the pacer free-runs on
 	 * CLOCK_MONOTONIC and no reference is ever read; 1 = the best-reference ladder
 	 * disciplines the cadence. THE SHIPPED DEFAULT IS ON — REAC_CLOCK_FOLLOW_DEFAULT
