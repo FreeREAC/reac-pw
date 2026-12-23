@@ -9,6 +9,7 @@
 #include "reac_qdisc.h"
 
 #include <reac/transport/reac_etf_qdisc.h>
+#include <reac/transport/reac_pacer.h>
 
 #include <errno.h>
 #include <net/if.h>
@@ -241,6 +242,38 @@ int reac_qdisc_arm(struct reac_qdisc *q, const char *ifname, int want_etf)
 	        "skip_sock_check as %s's root qdisc (it carried '%s'); it is removed "
 	        "again on exit\n", REAC_ETF_QDISC_DELTA_NS, ifname,
 	        kind[0] ? kind : "nothing");
+	return 0;
+}
+
+int reac_qdisc_follow_clock(struct reac_qdisc *q, struct reac_pacer *p)
+{
+	uint32_t hold = reac_pacer_launch_queue_stale(p);
+	if (hold == 0 || hold == q->hold)
+		return 0;
+	q->hold = hold;
+	if (!q->installed)
+		return -ENOENT;
+	if (q->offload) {
+		fprintf(stderr, "reac-qdisc: HARDWARE LAUNCH on %s is not renewed after the system "
+		        "clock was set back (changing it resets the NIC): this master times its own "
+		        "frames until the clock has caught up\n", q->ifname);
+		return -ENOTSUP;
+	}
+	int rc = reac_etf_qdisc_install(q->ifindex, REAC_ETF_QDISC_DELTA_NS);
+	if (rc != 0) {
+		/* The install removes before it adds, so the old queue may be gone. */
+		if (reac_etf_qdisc_state(q->ifindex, NULL, 0) == REAC_ETF_QDISC_NONE)
+			q->installed = 0;
+		fprintf(stderr, "reac-qdisc: CANNOT RENEW the etf qdisc on %s after the system clock "
+		        "was set back (errno %d) — %s. This master times its own frames until the "
+		        "clock has caught up%s\n", q->ifname, -rc, reac_etf_qdisc_fix(rc),
+		        q->installed ? ", and the frames that are still queued leave then."
+		                     : "; there is no etf qdisc on the device now.");
+		return rc;
+	}
+	reac_pacer_launch_queue_renewed(p, hold);
+	fprintf(stderr, "reac-qdisc: renewed the etf qdisc on %s after the system clock was set "
+	        "back: the frames that were still queued are dropped\n", q->ifname);
 	return 0;
 }
 
