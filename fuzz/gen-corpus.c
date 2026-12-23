@@ -1023,6 +1023,317 @@ static void gen_segconf(void)
 	seg1("comments-only", 3, "# nothing\n; nothing\n   \n\t# indented\nx#y = 1\n");
 }
 
+/* ---- the wire of fuzz_ear and fuzz_knock ---------------------------------------------- */
+
+/* the type words of a REAC frame: audio only, a control block, a master's announce */
+#define FILLER 0x0000
+#define CONTROL 0xcdea
+#define ANNOUNCE 0xcfea
+
+static void put16be(struct g *g, unsigned v)
+{
+	put8(g, v >> 8 & 0xff);
+	put8(g, v & 0xff);
+}
+
+/* A broadcast frame of `n` bytes from 00:40:ab:01:02:`peer`, or from the harness's own
+ * address for peer 0: the counter, the type word, zeros and the end marker. `vid1` and
+ * `vid2` are 802.1Q tags in front of its type, 0 for none; they come on top of `n`. */
+static void frame(struct g *g, unsigned peer, unsigned vid1, unsigned vid2, unsigned ethertype,
+                  unsigned counter, unsigned word, unsigned n)
+{
+	const uint8_t box[5] = { 0x00, 0x40, 0xab, 0x01, 0x02 }, own[5] = { 0x02, 0, 0, 0, 0 };
+	for (int i = 0; i < 6; i++)
+		put8(g, 0xff);
+	for (int i = 0; i < 5; i++)
+		put8(g, peer ? box[i] : own[i]);
+	put8(g, peer ? peer : 1);
+	if (vid1) {
+		put16be(g, 0x8100);
+		put16be(g, vid1);
+	}
+	if (vid2) {
+		put16be(g, 0x8100);
+		put16be(g, vid2);
+	}
+	put16be(g, ethertype);
+	put16(g, counter);
+	put16be(g, word);
+	for (unsigned i = 18; i + 2 < n; i++)
+		put8(g, 0);
+	put16be(g, 0xc2ea);
+}
+
+/* ---- fuzz_ear: records of [flags][tci][ms][length][frame] ------------------------------- */
+
+#define EAR_TCI 1
+#define EAR_SCREEN 2
+#define EAR_FORGET 4
+
+static void ear_head(struct g *g, unsigned flags, unsigned tci, unsigned ms, unsigned n)
+{
+	put8(g, flags);
+	put16(g, tci);
+	put16(g, ms);
+	put16(g, n);
+}
+
+/* a REAC frame whose tags are all in its bytes */
+static void ear_frame(struct g *g, unsigned flags, unsigned ms, unsigned peer, unsigned vid1,
+                      unsigned vid2, unsigned n)
+{
+	ear_head(g, flags, 0, ms, n + (vid1 ? 4 : 0) + (vid2 ? 4 : 0));
+	frame(g, peer, vid1, vid2, 0x8819, 0x1234, FILLER, n);
+}
+
+/* a REAC frame whose tag the kernel took off */
+static void ear_vlan(struct g *g, unsigned flags, unsigned ms, unsigned peer, unsigned vid,
+                     unsigned word, unsigned n)
+{
+	ear_head(g, flags | EAR_TCI, vid, ms, n);
+	frame(g, peer, 0, 0, 0x8819, 0x1234, word, n);
+}
+
+static void gen_ear(void)
+{
+	struct g g = { .n = 0 };
+	ear_frame(&g, 0, 1, 3, 0, 0, 1492);
+	emit("ear", "untagged", &g);
+
+	g.n = 0;
+	ear_frame(&g, 0, 1, 3, 11, 0, 1492);
+	emit("ear", "tagged", &g);
+
+	g.n = 0;
+	ear_frame(&g, 0, 1, 3, 11, 12, 1492);
+	emit("ear", "double-tagged", &g);
+
+	g.n = 0;
+	ear_vlan(&g, 0, 1, 3, 13, FILLER, 1492);
+	emit("ear", "aux-tag", &g);
+
+	/* the kernel's tag is a priority tag, which names no VLAN; the one in the bytes does */
+	g.n = 0;
+	ear_head(&g, EAR_TCI, 0xe000, 1, 628 + 4);
+	frame(&g, 3, 14, 0, 0x8819, 0x1234, FILLER, 628);
+	emit("ear", "priority-tag", &g);
+
+	g.n = 0;
+	ear_frame(&g, 0, 1, 3, 0, 0, 628);
+	emit("ear", "box-return", &g);
+
+	/* a frame that ends inside its tag, and tagged and untagged frames of another type */
+	g.n = 0;
+	ear_head(&g, 0, 0, 1, 17);
+	for (int i = 0; i < 12; i++)
+		put8(&g, i < 6 ? 0xff : 0x02);
+	put16be(&g, 0x8100);
+	put16be(&g, 11);
+	put8(&g, 0x88);
+	ear_head(&g, 0, 0, 1, 64);
+	frame(&g, 3, 0, 0, 0x0806, 0, 0, 64);
+	ear_head(&g, EAR_TCI, 11, 1, 64);
+	frame(&g, 3, 0, 0, 0x0806, 0, 0, 64);
+	emit("ear", "not-reac", &g);
+
+	/* a box's frame, then two of ours looped back to us */
+	g.n = 0;
+	ear_frame(&g, EAR_SCREEN, 1, 3, 0, 0, 628);
+	ear_frame(&g, EAR_SCREEN, 1, 0, 0, 0, 1492);
+	ear_frame(&g, EAR_SCREEN, 1, 0, 0, 0, 1492);
+	emit("ear", "own-echo", &g);
+
+	g.n = 0;
+	for (int i = 0; i < 4; i++)
+		ear_vlan(&g, 0, 1, 3, 11 + (i & 1), FILLER, 628);
+	emit("ear", "two-vlans", &g);
+
+	/* 33 VLANs fill the table and the next six find no room; the port is crowded for three
+	 * seconds from the last of them; once the first are five seconds stale, two more VLANs
+	 * take their places */
+	g.n = 0;
+	for (unsigned v = 1; v <= 39; v++)
+		ear_vlan(&g, 0, 1, 3, v, FILLER, 88);
+	ear_head(&g, 0, 0, 3000, 0);
+	ear_head(&g, 0, 0, 1, 0);
+	ear_vlan(&g, 0, 1960, 3, 40, FILLER, 88);
+	ear_vlan(&g, 0, 1, 3, 41, FILLER, 88);
+	ear_vlan(&g, 0, 1, 3, 42, FILLER, 88);
+	emit("ear", "many-vlans", &g);
+
+	/* a crowded port, another cable on it, and the first VLAN again */
+	g.n = 0;
+	for (unsigned v = 1; v <= 34; v++)
+		ear_vlan(&g, 0, 1, 3, v, FILLER, 88);
+	ear_vlan(&g, EAR_FORGET, 1, 3, 1, FILLER, 88);
+	emit("ear", "forget", &g);
+
+	/* a master of its own on each of five VLANs, eight announces of each inside 40 ms */
+	g.n = 0;
+	for (int i = 0; i < 8; i++)
+		for (unsigned v = 11; v <= 15; v++)
+			ear_vlan(&g, 0, 1, v, v, ANNOUNCE, 88);
+	emit("ear", "five-masters", &g);
+
+	/* one announce, which is not yet a master that streams */
+	g.n = 0;
+	ear_vlan(&g, 0, 1, 3, 11, ANNOUNCE, 1492);
+	emit("ear", "one-announce", &g);
+}
+
+/* ---- fuzz_knock: operations of [op][ms] and what the op takes --------------------------- */
+
+static void kn_heard(struct g *g, unsigned ms, unsigned evidence, unsigned counter, unsigned word,
+                     unsigned n)
+{
+	put8(g, 0);
+	put16(g, ms);
+	put8(g, evidence);
+	put16(g, n);
+	frame(g, 3, 0, 0, 0x8819, counter, word, n);
+}
+
+static void kn_step(struct g *g, unsigned ms, unsigned trunk)
+{
+	put8(g, 1);
+	put16(g, ms);
+	put8(g, trunk);
+}
+
+/* `times` runs, `ms` apart */
+static void kn_run(struct g *g, unsigned ms, int times)
+{
+	for (int i = 0; i < times; i++) {
+		put8(g, 2);
+		put16(g, ms);
+	}
+}
+
+static void kn_taken(struct g *g, unsigned ms)
+{
+	put8(g, 3);
+	put16(g, ms);
+}
+
+static void gen_knock(void)
+{
+	/* a knock, slot by slot, and a step while it is open */
+	struct g g = { .n = 0 };
+	kn_step(&g, 600, 0);
+	kn_run(&g, 1, 300);
+	kn_step(&g, 1, 0);
+	emit("knock", "knock", &g);
+
+	/* a step before the wire was listened to for half a second, one at its end */
+	g.n = 0;
+	kn_step(&g, 100, 0);
+	kn_run(&g, 1, 1);
+	kn_step(&g, 398, 0);
+	kn_step(&g, 1, 0);
+	kn_run(&g, 1, 1);
+	emit("knock", "early-step", &g);
+
+	/* a whole cycle, every frame of its transfer in time, the next one's too late, and a
+	 * frame in the rest after them */
+	g.n = 0;
+	kn_step(&g, 600, 0);
+	kn_run(&g, 4, 700);
+	kn_run(&g, 1500, 2);
+	kn_heard(&g, 1, 0, 0x1234, FILLER, 628);
+	kn_run(&g, 1, 1);
+	emit("knock", "whole-cycle", &g);
+
+	/* knock, rest and knock again, a second between two runs */
+	g.n = 0;
+	kn_step(&g, 600, 0);
+	kn_run(&g, 1000, 40);
+	emit("knock", "rest", &g);
+
+	g.n = 0;
+	kn_step(&g, 600, 0);
+	for (int i = 0; i < 20; i++) {
+		put8(&g, 2 | 4);
+		put16(&g, 1);
+	}
+	kn_run(&g, 1, 20);
+	emit("knock", "wire-refuses", &g);
+
+	/* a frame first, no evidence of who sent it, and the knock waits half a second from it */
+	g.n = 0;
+	kn_heard(&g, 1, 0, 0x1234, FILLER, 1492);
+	kn_step(&g, 499, 0);
+	kn_run(&g, 1, 1);
+	kn_step(&g, 2, 0);
+	kn_run(&g, 1, 1);
+	emit("knock", "heard-first", &g);
+
+	/* the answer inside the scene transfer, runs after it, and the answer taken */
+	g.n = 0;
+	kn_step(&g, 600, 0);
+	kn_run(&g, 1, 300);
+	kn_heard(&g, 1, 1, 0x1234, CONTROL, 628);
+	kn_run(&g, 1, 4);
+	kn_taken(&g, 1);
+	kn_step(&g, 600, 0);
+	kn_run(&g, 5, 1);
+	emit("knock", "answered", &g);
+
+	g.n = 0;
+	kn_step(&g, 600, 0);
+	kn_run(&g, 1, 10);
+	kn_heard(&g, 1, 1, 1, FILLER, 628);
+	kn_heard(&g, 1, 1, 2, CONTROL, 340);
+	emit("knock", "answer-in-filler", &g);
+
+	g.n = 0;
+	kn_step(&g, 600, 0);
+	kn_run(&g, 1, 10);
+	for (unsigned i = 1; i <= 5; i++)
+		kn_heard(&g, 1, 1, i, CONTROL, 340);
+	emit("knock", "five-answers", &g);
+
+	/* an answer with the two bytes a capture leaves behind the end marker */
+	g.n = 0;
+	kn_step(&g, 600, 0);
+	kn_run(&g, 1, 10);
+	kn_heard(&g, 1, 1, 0x1234, CONTROL, 1494);
+	emit("knock", "long-answer", &g);
+
+	/* a box that floods filler has not answered: it is knocked on through the flood */
+	g.n = 0;
+	kn_step(&g, 600, 0);
+	kn_run(&g, 1, 300);
+	for (int i = 0; i < 8; i++) {
+		kn_heard(&g, 1, 0, 0x1234, FILLER, 628);
+		kn_run(&g, 1, 1);
+	}
+	emit("knock", "filler-flood", &g);
+
+	/* a knock ended by tagged REAC, and the wire listened to again once the tags stop */
+	g.n = 0;
+	kn_step(&g, 600, 0);
+	kn_run(&g, 1, 300);
+	kn_step(&g, 1, 1);
+	kn_run(&g, 1, 1);
+	kn_step(&g, 1, 0);
+	kn_step(&g, 600, 0);
+	kn_run(&g, 1, 1);
+	emit("knock", "trunk", &g);
+
+	/* a trunk before any knock: a frame heard on it is a VLAN's, and the half second is
+	 * counted from the end of the tags */
+	g.n = 0;
+	kn_step(&g, 100, 1);
+	kn_step(&g, 1, 1);
+	kn_heard(&g, 1, 1, 0x1234, CONTROL, 628);
+	kn_step(&g, 500, 0);
+	kn_step(&g, 1, 0);
+	kn_run(&g, 1, 1);
+	kn_step(&g, 498, 0);
+	kn_run(&g, 1, 1);
+	emit("knock", "trunk-first", &g);
+}
+
 int main(int argc, char **argv)
 {
 	if (argc != 2) {
@@ -1041,5 +1352,7 @@ int main(int argc, char **argv)
 	gen_qdisc();
 	gen_link();
 	gen_segconf();
+	gen_ear();
+	gen_knock();
 	return g_failed;
 }
