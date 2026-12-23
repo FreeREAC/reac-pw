@@ -27,7 +27,9 @@
 #          nobody set carries the defaults: that is the control, a reader that cannot see a
 #          default cannot say one is absent. Then two more cells, a pause of a second and a
 #          half, and SIGKILL: a crash loses the last second and no more.
-#   RUN 3  the crash's cells are there.
+#   RUN 3  the crash's cells are there. Then one cell twice, and a stop at once after the
+#          second: no write is due yet, so it is the stop that stores it.
+#   RUN 4  the second value is there.
 # another-box
 #   RUN 1  box A has 48 V, pad and gain set. It leaves, and box B of the same model takes its
 #          place, under the running daemon: no record of B's scene lights a pin, and
@@ -210,6 +212,15 @@ restart() {
 	start restart3 $A
 	whole restart3
 	scene restart3 35:0=1 35:1=1 35:2=42 36:0=0 40:0=1
+	door 41.sens 10
+	says restart3 "35:0=1,35:1=1,35:2=42,36:0=0,40:0=1,41:2=10"
+	door 41.sens 11
+	says restart3 "35:0=1,35:1=1,35:2=42,36:0=0,40:0=1,41:2=11"
+	stop TERM
+
+	start restart4 $A
+	whole restart4
+	scene restart4 35:0=1 41:2=11
 	stop TERM
 	echo "--- the file ---"; cat "$STATE"
 }

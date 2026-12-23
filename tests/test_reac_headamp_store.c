@@ -152,7 +152,8 @@ static int test_when_it_writes(void)
 	reac_headamp_store_note(s, 0, 35, REAC_HEADAMP_PHANTOM, 0);
 	reac_headamp_store_note(s, BOX, REAC_HEADAMP_MAX_CH, 0, 1);
 	reac_headamp_store_note(NULL, BOX, 0, 0, 1);
-	CHK(!strcmp(after(st, now, 10), "35:0=1,35:2=2"));
+	CHK(!strcmp(after(st, now, 60), "35:0=1,35:2=2"));
+	CHK(stat(path, &sb) == 0 && sb.st_ino == ino);
 
 	/* THE CLOSE WRITES WHAT NO TICK DID, turn or no turn. */
 	reac_headamp_store_note(s, BOX, 40, REAC_HEADAMP_PAD, 1);
@@ -169,6 +170,24 @@ static int test_when_it_writes(void)
 	const ino_t before = sb.st_ino;
 	CHK(reac_headamp_stores_close(st, 1000) == 0);
 	CHK(stat(path, &sb) == 0 && sb.st_ino == before);
+
+	/* A CHANGED CONFIGURATION IS IN THE FILE AFTER ONE START, with nobody setting a value.
+	 * The pad a client took off is configured off, then on again: that is a change since
+	 * the last start, so it wins. */
+	const struct reac_headamp_setting off = { 41, REAC_HEADAMP_PAD, 0 };
+	st = reac_headamp_stores_new(dir);
+	s = reac_headamp_stores_get(st, "seg0");
+	start(s, &conf, 1);
+	reac_headamp_store_note(s, BOX, 41, REAC_HEADAMP_PAD, 0);
+	CHK(reac_headamp_stores_close(st, 1000) == 0);
+	const struct reac_headamp_setting *const then[] = { &off, &conf };
+	for (int i = 0; i < 2; i++) {
+		st = reac_headamp_stores_new(dir);
+		s = reac_headamp_stores_get(st, "seg0");
+		CHK(!strcmp(start(s, then[i], 1), i ? "35:0=1,35:2=2,40:1=1,41:1=1"
+		                                    : "35:0=1,35:2=2,40:1=1,41:1=0"));
+		CHK(reac_headamp_stores_close(st, 1000) == 0);
+	}
 	return 0;
 }
 
