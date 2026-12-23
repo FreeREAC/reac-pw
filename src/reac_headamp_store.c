@@ -7,7 +7,6 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
-#include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -121,8 +120,6 @@ static void *writer_main(void *data)
  *         s->err is 0 because the file holds the table, or says why no thread was made. */
 static void write_start(struct reac_headamp_store *s, uint64_t now_ns)
 {
-	pthread_attr_t a;
-	const struct sched_param plain = { .sched_priority = 0 };
 	int err;
 
 	s->dirty = 0;
@@ -132,13 +129,8 @@ static void write_start(struct reac_headamp_store *s, uint64_t now_ns)
 		return;
 	s->due_ns = now_ns + REAC_HEADAMP_STORE_EVERY_NS;
 	atomic_store_explicit(&s->done, 0, memory_order_relaxed);
-	/* NEVER A REAL-TIME THREAD, whatever the daemon was started as. */
-	pthread_attr_init(&a);
-	pthread_attr_setinheritsched(&a, PTHREAD_EXPLICIT_SCHED);
-	pthread_attr_setschedpolicy(&a, SCHED_OTHER);
-	pthread_attr_setschedparam(&a, &plain);
-	err = pthread_create(&s->writer, &a, writer_main, s);
-	pthread_attr_destroy(&a);
+	/* It has this thread's class, and the main loop is no real-time thread. */
+	err = pthread_create(&s->writer, NULL, writer_main, s);
 	s->writing = err == 0;
 	if (err)
 		s->err = err;
