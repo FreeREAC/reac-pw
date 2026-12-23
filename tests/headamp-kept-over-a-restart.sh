@@ -121,7 +121,7 @@ box() {
 # established <run> <n>: wait for the <n>th establishment in this daemon's log.
 established() {
 	local i
-	for ((i = 0; i < 180; i++)); do [ "$(grep -c -- '-> ESTABLISHED' "$LOG")" -ge "$2" ] && return; sleep 0.25; done
+	for ((i = 0; i < 180; i++)); do [ "$(grep -c '[A-Z] -> ESTABLISHED' "$LOG")" -ge "$2" ] && return; sleep 0.25; done
 	fail "$1: no ESTABLISHED"; tail -5 "$LOG"
 }
 # unplug: the box leaves, the daemon stays.
