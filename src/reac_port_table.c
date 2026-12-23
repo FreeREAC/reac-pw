@@ -627,6 +627,11 @@ int reac_ptab_may_send(struct reac_ptab *ps, const char *ifname)
 	       !vlan_find((struct reac_ptab_port *)p, vid);
 }
 
+int reac_ptab_may_pass_queue(struct reac_ptab *ps, const char *ifname)
+{
+	return reac_ptab_may_send(ps, ifname);
+}
+
 int reac_ptab_silent(struct reac_ptab *ps, const char *ifname)
 {
 	uint16_t vid;
