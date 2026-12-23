@@ -432,6 +432,8 @@ static void on_process(void *data)
 	 * ACTUAL producer burst (up to one quantum of frames pushed per callback), not
 	 * a guessed steady state. A single relaxed atomic store; RT-safe. */
 	atomic_store_explicit(&n->pacer.graph_quantum, nframes, memory_order_relaxed);
+	if (n->upstream_quantum)   /* the same, for the slave that empties our ring */
+		atomic_store_explicit(n->upstream_quantum, nframes, memory_order_relaxed);
 
 	const float *in[REAC_MAX_CHANNELS];
 	int have = 0;
@@ -2548,6 +2550,7 @@ struct reac_sink_node *reac_sink_node_new(struct pw_loop *loop,
 	n->inst = cfg->inst;          /* stable for the process; used by every filter build */
 	n->disco_ifname = cfg->ifname;
 	n->upstream_ring = cfg->upstream_ring;
+	n->upstream_quantum = cfg->upstream_quantum;
 	n->channels = 0;              /* no graph filter yet — DEFERRED to reac_sink_node_ensure */
 	n->sample_rate = cfg->sample_rate;
 	snprintf(n->label, sizeof n->label, "%s", cfg->label ? cfg->label : "");
