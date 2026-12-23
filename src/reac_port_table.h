@@ -83,7 +83,7 @@ struct reac_ptab {
 	int open;
 	struct reac_ptab_host host;
 	struct reac_ptab_port port[REAC_PTAB_MAX];
-	struct { char name[16]; int port; uint16_t vid; int ifindex; } seg[REAC_PTAB_SEGMENTS];
+	struct { char name[16]; int port; uint16_t vid; int ifindex, drop_on; } seg[REAC_PTAB_SEGMENTS];
 	int n_seg;
 	unsigned polls;
 	int full_said;

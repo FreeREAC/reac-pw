@@ -310,6 +310,16 @@ static void latch_text(struct reac_ptab_port *p, const char *have)
 		reac_link_alias_write(p->name, want);
 }
 
+/* A master whose launch queue refuses sends past it, and past the drop. It goes on running
+ * while its port listens, and for a moment after its port went silent. */
+static void past_queue(struct reac_ptab *ps, const struct reac_ptab_port *p)
+{
+	for (int i = 0; ps->host.past_queue && i < ps->n_seg; i++)
+		if (&ps->port[ps->seg[i].port] == p)
+			ps->host.past_queue(ps->seg[i].name,
+			                    reac_ptab_may_pass_queue(ps, ps->seg[i].name));
+}
+
 static void port_apply(struct reac_ptab *ps, struct reac_ptab_port *p, int read_back)
 {
 	if (!p->present)
@@ -327,6 +337,7 @@ static void port_apply(struct reac_ptab *ps, struct reac_ptab_port *p, int read_
 	const int latch = silent && (p->guard.setting == REAC_PORT_LISTENER || !p->in_use ||
 	                             p->latch_on);
 	const int hold = p->guard.state == REAC_PORT_LISTENING && !p->in_use;
+	past_queue(ps, p);                       /* before a drop is on */
 	/* On before off: there is no instant with neither. */
 	uint64_t n = p->dropped;
 	if (latch) {
@@ -343,17 +354,18 @@ static void port_apply(struct reac_ptab *ps, struct reac_ptab_port *p, int read_
 		p->dropped = n;
 	if (read)
 		latch_text(p, alias);
-	if (!read_back)
-		return;
 	/* A VLAN silenced on its own carries the drop itself, where it has a netdev. */
-	for (int i = 0; i < ps->n_seg; i++) {
+	for (int i = 0; read_back && i < ps->n_seg; i++) {
 		if (&ps->port[ps->seg[i].port] != p || !ps->seg[i].vid)
 			continue;
 		const int want = vlan_find(p, ps->seg[i].vid) != NULL;
 		const int is = reac_port_block_read(ps->seg[i].ifindex, REAC_PORT_BLOCK_LATCH, NULL);
-		if (is >= 0 && is != want)
-			reac_port_block_set(ps->seg[i].ifindex, REAC_PORT_BLOCK_LATCH, want);
+		ps->seg[i].drop_on = is == 1;
+		if (is >= 0 && is != want &&
+		    reac_port_block_set(ps->seg[i].ifindex, REAC_PORT_BLOCK_LATCH, want) == 0)
+			ps->seg[i].drop_on = want;
 	}
+	past_queue(ps, p);                       /* after a drop is off */
 }
 
 static void port_link(struct reac_ptab_port *p, uint64_t now)
@@ -629,7 +641,10 @@ int reac_ptab_may_send(struct reac_ptab *ps, const char *ifname)
 
 int reac_ptab_may_pass_queue(struct reac_ptab *ps, const char *ifname)
 {
-	return reac_ptab_may_send(ps, ifname);
+	const int s = ps->open ? seg_find(ps, ifname) : -1;
+	const struct reac_ptab_port *p = s < 0 ? NULL : &ps->port[ps->seg[s].port];
+	return reac_ptab_may_send(ps, ifname) &&
+	       !(p && (p->latch_on || p->hold_on || ps->seg[s].drop_on));
 }
 
 int reac_ptab_silent(struct reac_ptab *ps, const char *ifname)
