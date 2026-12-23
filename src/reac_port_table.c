@@ -3,6 +3,7 @@
 
 /* See reac_port_table.h. */
 #include "reac_port_table.h"
+#include "reac_io_ready.h"
 #include "reac_link_alias.h"
 #include "reac_link_owner.h"
 #include "reac_port_block.h"
@@ -46,7 +47,7 @@ void reac_ptab_open(struct reac_ptab *ps, const struct reac_ptab_host *host)
 static void on_ear(void *data, int fd, uint32_t mask)
 {
 	struct reac_ptab *ps = data;
-	if (!(mask & SPA_IO_IN))
+	if (!reac_io_ready(mask))
 		return;
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
