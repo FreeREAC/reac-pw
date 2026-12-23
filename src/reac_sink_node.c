@@ -643,7 +643,13 @@ static void on_process(void *data)
 		atomic_store_explicit(&n->rate_match_present, 0, memory_order_relaxed);
 	}
 	if (n->rate_match && !n->rate_match_off && same_rate) {
-		uint32_t depth  = reac_frame_ring_readable(&n->pacer.ring);
+		/* THE RING THIS NODE FILLS, in samples per channel: the pacer's on a master, the
+		 * slave's upstream ring where another device has the clock. A node on an upstream
+		 * ring has no pacer, and that ring's depth reads 0 for ever: the loop would ask
+		 * for its most samples and fill the real ring until it drops audio. */
+		uint32_t depth  = n->upstream_ring
+			? reac_ring_readable(n->upstream_ring)
+			: reac_frame_ring_readable(&n->pacer.ring) * (uint32_t)REAC_SAMPLES_PER_PKT;
 		uint32_t qf     = nframes / (uint32_t)REAC_SAMPLES_PER_PKT;
 		/* THE SETPOINT IS NOT THE GUARD'S TARGET. The guard's TARGET is 256 frames
 		 * (64 ms), a place to drain TO after a pathological excursion, not a depth the
@@ -660,7 +666,7 @@ static void on_process(void *data)
 		 * reads none of it. The reported figure is stored only once set_rate took it. */
 		uint32_t target = qf * 2 > 8 ? qf * 2 : 8;
 		double ppm = reac_fill_loop_step(&n->fill_loop,
-		                                 (double)depth * REAC_SAMPLES_PER_PKT,
+		                                 (double)depth,
 		                                 (double)target * REAC_SAMPLES_PER_PKT,
 		                                 (double)n->sample_rate, position->clock.nsec);
 		if (pw_stream_set_rate(n->stream, reac_rate_match_ratio(ppm)) == 0) {
