@@ -323,6 +323,16 @@ foreach c : ['upstream-ring', 'pacer-ring']
   test('reac_sink_dropped_' + c, sink_dropped, args : [c], suite : 'rt-planes',
     env : ['ASAN_OPTIONS=detect_leaks=0', 'UBSAN_OPTIONS=halt_on_error=1'])
 endforeach
+# The head-amp door when one write carries more cells than the sender queues between two
+# frames. The real door (the test includes the sink node): a cell is asserted only when the
+# send table holds it, and a cell the command ring refused goes over at the next publish.
+headamp_door = executable('test_reac_headamp_door',
+  ['tests/test_reac_headamp_door.c', 'src/reac_source_node.c'] + rt_plane_objs_common,
+  include_directories : src_inc,
+  c_args : rt_plane_san, link_args : rt_plane_san,
+  dependencies : rt_plane_deps)
+test('reac_headamp_door', headamp_door, suite : 'rt-planes',
+  env : ['ASAN_OPTIONS=detect_leaks=0', 'UBSAN_OPTIONS=halt_on_error=1'])
 foreach c : rt_plane_cases
   test('reac_sink_rt_planes_' + c, sink_rt_planes, args : [c], suite : 'rt-planes',
     env : ['ASAN_OPTIONS=detect_leaks=0', 'UBSAN_OPTIONS=halt_on_error=1'])

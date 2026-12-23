@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
+
+/* The head-amp door when one write carries more cells than the sender queues.
+ *
+ * The door hands each accepted cell to the pacer's command ring and records it in the
+ * table `reac.headamp.asserted` is rendered from. The ring holds REAC_HEADAMP_CMD_RING
+ * cells between two frames and refuses the rest; one Props object can carry every cell of
+ * the head-amp space, which is more. A cell the ring refused was recorded all the same, so
+ * the property named a phantom, pad or gain value that was in no send table and would never
+ * reach a box, and a client that reads the property back to check its write was told the
+ * write had landed.
+ *
+ * The postconditions, on the real door (this file includes the sink node to reach it):
+ *   1. after a write, a cell is asserted if and only if the send table holds it;
+ *   2. a cell the ring refused is not lost: the next publish hands it over, and from then
+ *      on it is asserted;
+ *   3. a newer value written for a waiting cell is the one that lands. */
+#include "reac_sink_node.c"
+
+#include <stdio.h>
+#pragma GCC diagnostic ignored "-Wunused-function"
+
+#define CHK(c) do { if (!(c)) { fprintf(stderr, "FAIL: %s (line %d)\n", #c, __LINE__); return 1; } } while (0)
+
+#define NCELLS (REAC_HEADAMP_MAX_CH * REAC_HEADAMP_NPARAMS)
+
+static const char *const PARAM_KEY[REAC_HEADAMP_NPARAMS] = { "phantom", "pad", "sens" };
+
+/* The value this file writes to a cell: on for the two switches, a gain step that differs
+ * from channel to channel for the third. */
+static int cell_value(int ch, int param)
+{
+	return param == REAC_HEADAMP_SENS ? 1 + ch % REAC_HEADAMP_SENS_MAX : 1;
+}
+
+/* One Props object carrying every cell of the head-amp space, in channel order. */
+static const struct spa_pod *every_cell(uint8_t *buf, size_t cap)
+{
+	struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, (uint32_t)cap);
+	struct spa_pod_frame obj, st;
+	spa_pod_builder_push_object(&b, &obj, SPA_TYPE_OBJECT_Props, SPA_PARAM_Props);
+	spa_pod_builder_prop(&b, SPA_PROP_params, 0);
+	spa_pod_builder_push_struct(&b, &st);
+	for (int ch = 0; ch < REAC_HEADAMP_MAX_CH; ch++)
+		for (int p = 0; p < REAC_HEADAMP_NPARAMS; p++) {
+			char key[64];
+			snprintf(key, sizeof key, "%s%d.%s", REAC_HEADAMP_PROP_PREFIX, ch, PARAM_KEY[p]);
+			spa_pod_builder_string(&b, key);
+			spa_pod_builder_int(&b, cell_value(ch, p));
+		}
+	spa_pod_builder_pop(&b, &st);
+	return spa_pod_builder_pop(&b, &obj);
+}
+
+static const struct spa_pod *one_cell(uint8_t *buf, size_t cap, int ch, int param, int value)
+{
+	struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, (uint32_t)cap);
+	struct spa_pod_frame obj, st;
+	char key[64];
+	spa_pod_builder_push_object(&b, &obj, SPA_TYPE_OBJECT_Props, SPA_PARAM_Props);
+	spa_pod_builder_prop(&b, SPA_PROP_params, 0);
+	spa_pod_builder_push_struct(&b, &st);
+	snprintf(key, sizeof key, "%s%d.%s", REAC_HEADAMP_PROP_PREFIX, ch, PARAM_KEY[param]);
+	spa_pod_builder_string(&b, key);
+	spa_pod_builder_int(&b, value);
+	spa_pod_builder_pop(&b, &st);
+	return spa_pod_builder_pop(&b, &obj);
+}
+
+/* The cells asserted that the send table does not hold with the same value, and the other
+ * way round. 0 = the two tables say the same thing. */
+static int disagreements(const struct reac_sink_node *n)
+{
+	int bad = 0;
+	for (int ch = 0; ch < REAC_HEADAMP_MAX_CH; ch++)
+		for (int p = 0; p < REAC_HEADAMP_NPARAMS; p++) {
+			const int said = n->ha_asserted.set[ch][p];
+			const int held = n->pacer.headamp.set[ch][p];
+			if (said != held ||
+			    (said && n->ha_asserted.value[ch][p] != n->pacer.headamp.value[ch][p]))
+				bad++;
+		}
+	return bad;
+}
+
+static int asserted_cells(const struct reac_sink_node *n)
+{
+	int got = 0;
+	for (int ch = 0; ch < REAC_HEADAMP_MAX_CH; ch++)
+		for (int p = 0; p < REAC_HEADAMP_NPARAMS; p++)
+			got += n->ha_asserted.set[ch][p] != 0;
+	return got;
+}
+
+int main(void)
+{
+	/* A master's sink with an S-1608 enrolled at strap 32 and its identity page read: the
+	 * one state in which the door takes a head-amp write. No socket, no graph, no thread:
+	 * this file drains the command ring itself, as the pacer does once per frame. */
+	struct reac_sink_node *n = calloc(1, sizeof *n);
+	if (!n)
+		return 2;
+	n->pacer_open = 1;
+	n->box_rows.cur = -1;
+	reac_headamp_tx_init(&n->pacer.headamp);
+	const struct reac_box_model *box = reac_box_catalogue_by_width(REAC_BOX_S1608_IN);
+	n->pacer.declared_in = box->in_ch;   /* the row's own widths, as the box declares them */
+	n->pacer.declared_out = box->out_ch;
+	n->pacer.rx_identity.has_reac_version = 1;
+	atomic_store(&n->pacer.recognized_box, box);
+	atomic_store(&n->pacer.recognized_headamp_base, 32);
+	if (sink_headamp_capability(n) != REAC_HEADAMP_REFUSE_NONE) {
+		fprintf(stderr, "the fixture does not open the door: nothing was tested\n");
+		return 2;
+	}
+
+	static uint8_t buf[32768];
+	const struct spa_pod *all = every_cell(buf, sizeof buf);
+	if (!all)
+		return 2;
+
+	/* 1. ONE WRITE, EVERY CELL, and no frame goes out while the door reads it. */
+	sink_door_assert(n, all);
+	CHK(n->ha_write_refused == REAC_HEADAMP_REFUSE_NONE);
+	/* The case has to be the one this file is about: the ring refused some. */
+	CHK(atomic_load(&n->pacer.ha_cmd_drops) == NCELLS - REAC_HEADAMP_CMD_RING);
+	CHK(reac_pacer_headamp_drain(&n->pacer) == REAC_HEADAMP_CMD_RING);
+	CHK(asserted_cells(n) == REAC_HEADAMP_CMD_RING);
+	CHK(disagreements(n) == 0);
+
+	/* 2. THE REST IS NOT LOST. The next publish hands it over. */
+	sink_headamp_flush(n);
+	CHK(reac_pacer_headamp_drain(&n->pacer) == NCELLS - REAC_HEADAMP_CMD_RING);
+	CHK(asserted_cells(n) == NCELLS);
+	CHK(disagreements(n) == 0);
+	for (int ch = 0; ch < REAC_HEADAMP_MAX_CH; ch++)
+		for (int p = 0; p < REAC_HEADAMP_NPARAMS; p++)
+			CHK(n->pacer.headamp.value[ch][p] == cell_value(ch, p));
+	/* Nothing waits any more: another publish queues nothing. */
+	sink_headamp_flush(n);
+	CHK(reac_pacer_headamp_drain(&n->pacer) == 0);
+
+	/* 3. A NEWER VALUE FOR A WAITING CELL WINS. Fill the ring again so the last cells
+	 * wait, write phantom off for the very last channel while its `on` still waits, and
+	 * let everything through: off is what the table and the property hold. */
+	const int last = REAC_HEADAMP_MAX_CH - 1;
+	sink_door_assert(n, all);
+	CHK(reac_pacer_headamp_drain(&n->pacer) == REAC_HEADAMP_CMD_RING);
+	static uint8_t one[512];
+	sink_door_assert(n, one_cell(one, sizeof one, last, REAC_HEADAMP_PHANTOM, 0));
+	sink_headamp_flush(n);
+	reac_pacer_headamp_drain(&n->pacer);
+	sink_headamp_flush(n);
+	reac_pacer_headamp_drain(&n->pacer);
+	CHK(n->pacer.headamp.value[last][REAC_HEADAMP_PHANTOM] == 0);
+	CHK(n->ha_asserted.value[last][REAC_HEADAMP_PHANTOM] == 0);
+	CHK(disagreements(n) == 0);
+
+	free(n);
+	puts("test_reac_headamp_door: ok");
+	return 0;
+}
