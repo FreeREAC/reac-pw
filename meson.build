@@ -328,6 +328,16 @@ foreach c : ['upstream-ring', 'pacer-ring']
   test('reac_sink_dropped_' + c, sink_dropped, args : [c], suite : 'rt-planes',
     env : ['ASAN_OPTIONS=detect_leaks=0', 'UBSAN_OPTIONS=halt_on_error=1'])
 endforeach
+# The level loop of a sink that feeds a slave's upstream ring, closed in virtual time: the
+# depth it steers by is that ring's, whatever the wire's rate is against the graph's.
+sink_upstream_level = executable('test_reac_sink_upstream_level',
+  ['tests/test_reac_sink_upstream_level.c', 'src/reac_source_node.c'] + rt_plane_objs_common,
+  include_directories : src_inc,
+  dependencies : rt_plane_deps)
+foreach ppm : ['0', '60', '-60']
+  test('reac_sink_upstream_level_' + ppm, sink_upstream_level, args : [ppm],
+    suite : 'rt-planes')
+endforeach
 # The head-amp door when one write carries more cells than the sender queues between two
 # frames. The real door (the test includes the sink node): a cell is asserted only when the
 # send table holds it, and a cell the command ring refused goes over at the next publish.

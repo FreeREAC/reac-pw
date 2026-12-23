@@ -2436,7 +2436,8 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 						.inst = c->inst_name,
 						.label = bm ? bm->display : NULL,
 						.rate_match_off = -1,
-						.upstream_ring = &L->tx_ring };
+						.upstream_ring = &L->tx_ring,
+						.upstream_quantum = &L->slave.graph_quantum };
 					L->sink = reac_sink_node_new(loop, &L->tx_ring, &ucfg);
 					/* ONE TEXT FOR BOTH CALLERS. What reac-playback carries is
 					 * the upstream we send — the box master's outputs on a join,

@@ -320,6 +320,7 @@ struct reac_sink_node {
 	/* 0.5.6: the slave's upstream carrier. Non-NULL = no pacer, no socket; process()
 	 * writes planar PCM here and reac_slave puts it on the wire. */
 	struct reac_ring *upstream_ring;
+	_Atomic uint32_t *upstream_quantum;   /* the slave's graph_quantum, or NULL */
 	/* Cycles on_process skipped because the stream buffer was not what it needs
 	 * (reac_rt_planes.h). RT increments, main reads (reac_sink_node_bad_buffers). */
 	_Atomic uint32_t rt_bad_buffers;
@@ -432,6 +433,8 @@ static void on_process(void *data)
 	 * ACTUAL producer burst (up to one quantum of frames pushed per callback), not
 	 * a guessed steady state. A single relaxed atomic store; RT-safe. */
 	atomic_store_explicit(&n->pacer.graph_quantum, nframes, memory_order_relaxed);
+	if (n->upstream_quantum)   /* the same, for the slave that empties our ring */
+		atomic_store_explicit(n->upstream_quantum, nframes, memory_order_relaxed);
 
 	const float *in[REAC_MAX_CHANNELS];
 	int have = 0;
@@ -644,7 +647,13 @@ static void on_process(void *data)
 		atomic_store_explicit(&n->rate_match_present, 0, memory_order_relaxed);
 	}
 	if (n->rate_match && !n->rate_match_off && same_rate) {
-		uint32_t depth  = reac_frame_ring_readable(&n->pacer.ring);
+		/* THE RING THIS NODE FILLS, in samples per channel: the pacer's on a master, the
+		 * slave's upstream ring where another device has the clock. A node on an upstream
+		 * ring has no pacer, and that ring's depth reads 0 for ever: the loop would ask
+		 * for its most samples and fill the real ring until it drops audio. */
+		uint32_t depth  = n->upstream_ring
+			? reac_ring_readable(n->upstream_ring)
+			: reac_frame_ring_readable(&n->pacer.ring) * (uint32_t)REAC_SAMPLES_PER_PKT;
 		uint32_t qf     = nframes / (uint32_t)REAC_SAMPLES_PER_PKT;
 		/* THE SETPOINT IS NOT THE GUARD'S TARGET. The guard's TARGET is 256 frames
 		 * (64 ms), a place to drain TO after a pathological excursion, not a depth the
@@ -661,7 +670,7 @@ static void on_process(void *data)
 		 * reads none of it. The reported figure is stored only once set_rate took it. */
 		uint32_t target = qf * 2 > 8 ? qf * 2 : 8;
 		double ppm = reac_fill_loop_step(&n->fill_loop,
-		                                 (double)depth * REAC_SAMPLES_PER_PKT,
+		                                 (double)depth,
 		                                 (double)target * REAC_SAMPLES_PER_PKT,
 		                                 (double)n->sample_rate, position->clock.nsec);
 		if (pw_stream_set_rate(n->stream, reac_rate_match_ratio(ppm)) == 0) {
@@ -2542,6 +2551,7 @@ struct reac_sink_node *reac_sink_node_new(struct pw_loop *loop,
 	n->inst = cfg->inst;          /* stable for the process; used by every filter build */
 	n->disco_ifname = cfg->ifname;
 	n->upstream_ring = cfg->upstream_ring;
+	n->upstream_quantum = cfg->upstream_quantum;
 	n->channels = 0;              /* no graph filter yet — DEFERRED to reac_sink_node_ensure */
 	n->sample_rate = cfg->sample_rate;
 	snprintf(n->label, sizeof n->label, "%s", cfg->label ? cfg->label : "");
