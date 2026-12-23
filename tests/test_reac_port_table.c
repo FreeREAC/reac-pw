@@ -31,6 +31,8 @@ struct dev {
 	uint64_t tx;
 	struct reac_port_master master;
 	int heard, crowded;
+	int stuck;                       /* which drop on it cannot be taken off */
+	int master_runs, past;           /* a master of ours; it may pass its launch queue */
 };
 static struct dev dev[41];
 static int keeper;
@@ -67,8 +69,26 @@ int reac_port_link_read(const char *n, struct reac_port_link *l)
 	return 0;
 }
 
+/* A FRAME PAST THE LAUNCH QUEUE IS PAST THE DROP, so none goes on, and none is on, while a
+ * master that sends through that netdev may pass its queue. */
+static int leaks;
+
+static void leak_look(void)
+{
+	for (int i = 1; i < 41; i++)
+		if (dev[i].name[0] && dev[i].master_runs && dev[i].past)
+			for (int d = i; d; d = dev[d].lower)
+				leaks += dev[d].on[1] || dev[d].on[2];
+}
+
 int reac_port_block_set(int i, enum reac_port_block w, int on)
 {
+	if (dev[i].stuck == (int)w && !on)
+		return -EPERM;
+	if (on) {
+		dev[i].on[w] = 1;
+		leak_look();
+	}
 	dev[i].on[w] = on;
 	dev[i].sets++;
 	return 0;
@@ -142,6 +162,21 @@ static void segment(const char *name, struct reac_ptab_segment *out)
 		out->intent = REAC_ROLE_INTENT_AUTO;
 }
 
+static void past_queue(const char *name, int allowed)
+{
+	by_name(name)->past = allowed;
+}
+
+/* A master opens where the port may send, and goes on until it is closed: here never. */
+static void masters_open(void)
+{
+	for (int i = 1; i < 41; i++)
+		if (dev[i].name[0] && !dev[i].master_runs && reac_ptab_may_send(&ps, dev[i].name)) {
+			dev[i].master_runs = 1;
+			dev[i].past = reac_ptab_may_pass_queue(&ps, dev[i].name);
+		}
+}
+
 static void set_conf(const char *text)
 {
 	reac_segconf_init(&conf);
@@ -194,13 +229,16 @@ static void run(int ms)
 		now += 200 * MS;
 		see();
 		reac_ptab_poll(&ps, now);
+		masters_open();
+		leak_look();
 	}
 }
 
 static void start(void)
 {
 	memset(&doing, 0, sizeof doing);
-	reac_ptab_open(&ps, &(struct reac_ptab_host){ .conf = &conf, .segment = segment });
+	reac_ptab_open(&ps, &(struct reac_ptab_host){ .conf = &conf, .segment = segment,
+	                                            .past_queue = past_queue });
 	see();
 	reac_ptab_poll(&ps, now);
 }
@@ -490,8 +528,75 @@ static void full_table(void)
 	CHECK(reac_ptab_delta(&ps, kv, REAC_PTAB_KV_MAX) == 0, "committed, and still changed");
 }
 
+/* ---- a master whose launch queue refuses, on a port that a drop keeps silent ---- */
+static void past_the_queue(void)
+{
+	fresh("");
+	struct dev *d = plug(1, "p0"), *v = vlan(2, "p0.11", 1, 11);
+	leaks = 0;
+	start();
+	run(5000);
+	IS("state", "clear");
+	CHECK(d->master_runs && v->master_runs && d->past && v->past, "it may send, not past the queue");
+
+	d->up = 0;                                       /* the cable: it listens again */
+	run(400);
+	d->up = 1;
+	run(400);
+	CHECK(d->on[REAC_PORT_BLOCK_HOLD], "the port is not held");
+	CHECK(!d->past && !v->past, "a master passes the drop while the port listens");
+	run(5000);
+	CHECK(!d->on[REAC_PORT_BLOCK_HOLD] && d->past && v->past, "it is not given back");
+
+	reac_ptab_heard(&ps, "p0", DESK, REAC_RIVAL_DESK);   /* by the hunt, between two polls */
+	CHECK(d->on[REAC_PORT_BLOCK_LATCH], "the port is not latched");
+	CHECK(!d->past && !v->past, "a master passes the drop of a port that went silent");
+
+	d->stuck = REAC_PORT_BLOCK_LATCH;                /* a drop that stays is still a drop */
+	set_conf("[port p0]\nlistener = no\n");
+	run(8000);
+	CHECK(d->on[REAC_PORT_BLOCK_LATCH] && !d->past, "a drop is on, and a master passes it");
+	d->stuck = 0;
+	run(1000);
+	CHECK(!d->on[REAC_PORT_BLOCK_LATCH] && d->past && v->past, "it is not given back");
+
+	for (int which = REAC_PORT_BLOCK_LATCH; which <= REAC_PORT_BLOCK_HOLD; which++) {
+		fresh(which == REAC_PORT_BLOCK_LATCH ? "[port p0]\nlistener = no\n" : "");
+		d = plug(1, "p0");                       /* and so for a master that opens now */
+		if (which == REAC_PORT_BLOCK_LATCH)
+			apply(d, MARK);
+		d->stuck = which;
+		start();
+		run(5000);
+		CHECK(d->master_runs && d->on[which] && !d->past, "opened past drop %d", which);
+	}
+
+	/* One VLAN on its own: its own netdev carries the drop, and the other goes on. */
+	fresh("[segment p0.11]\nrole = master\n");
+	d = plug(1, "p0");
+	v = vlan(2, "p0.11", 1, 11);
+	struct dev *w = vlan(3, "p0.14", 1, 14);
+	start();
+	run(5000);
+	CHECK(v->past && w->past, "both VLANs may send");
+	hears(d, 14);
+	run(2000);
+	CHECK(w->on[REAC_PORT_BLOCK_LATCH] && !w->past, "a master passes the drop of VLAN 14");
+	CHECK(v->past, "VLAN 11 lost its way with VLAN 14");
+	d->heard = 0;                                    /* released, and that drop stays */
+	w->stuck = REAC_PORT_BLOCK_LATCH;
+	set_conf("[port p0]\nlistener = no\n[segment p0.11]\nrole = master\n");
+	run(5000);
+	CHECK(w->on[REAC_PORT_BLOCK_LATCH] && !w->past, "VLAN 14: a drop is on, and a master passes it");
+	w->stuck = 0;
+	run(1000);
+	CHECK(!w->on[REAC_PORT_BLOCK_LATCH] && w->past, "VLAN 14: it is not given back");
+	CHECK(leaks == 0, "%d times a drop was on while a master could pass it", leaks);
+}
+
 int main(void)
 {
+	past_the_queue();
 	latches_found();
 	own_network();
 	pinned_sibling();

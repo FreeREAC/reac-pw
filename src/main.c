@@ -2478,6 +2478,8 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 		/* Before any source node is built (the deferred autodetect path builds them
 		 * from this same cfg), so every rebuild carries the clock door. */
 		L->src_cfg.pacer = reac_sink_node_pacer(L->sink);
+		reac_pacer_launch_queue_bypass(L->src_cfg.pacer,
+		                               reac_ptab_may_pass_queue(&g_ports, L->cfg.tx_if));
 		L->src_cfg.pace_trim = reac_sink_node_pace_trim(L->sink);
 		L->src_cfg.clock_ref = resolve_clock_ref();
 	}
@@ -5602,6 +5604,13 @@ static void ports_segment(const char *name, struct reac_ptab_segment *out)
 	out->enrolled = L->sink && reac_sink_node_recognized_box(L->sink) != NULL;
 }
 
+static void ports_past_queue(const char *name, int allowed)
+{
+	const struct listener *L = hearing_listener(&g_hear, name);
+	if (L && L->sink)
+		reac_pacer_launch_queue_bypass(reac_sink_node_pacer(L->sink), allowed);
+}
+
 /* Every interface that exists, and every port the conf names. An ignored one is left exactly
  * as found, unless the operator asked for it to be silent. */
 static void hearing_ports_see(struct hearing *h, uint64_t now)
@@ -5722,7 +5731,8 @@ static int hearing_start(struct hearing *h, struct pw_loop *loop, struct listene
 	/* EVERY PORT IS HELD SILENT NOW, before a VLAN is minted or a listener opened on it. */
 	own_macs_read();
 	reac_ptab_open(&g_ports, &(struct reac_ptab_host){
-		.loop = loop, .conf = &g_segconf, .own = &g_own_macs, .segment = ports_segment });
+		.loop = loop, .conf = &g_segconf, .own = &g_own_macs, .segment = ports_segment,
+		.past_queue = ports_past_queue });
 	hearing_ports_see(h, now);
 	reac_ptab_poll(&g_ports, now);
 	/* THE DECLARED SEGMENTS: a trunk's list minted cold now (reac-pw#99); a [segment]

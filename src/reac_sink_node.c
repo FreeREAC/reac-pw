@@ -2296,6 +2296,7 @@ static void on_log_timer(void *data, uint64_t expirations)
 		                   n->pacer.master.session_seq);
 	reac_graph_driver_poll(&n->gdrv, n->stream);   /* name an unnamed driver (#159) */
 	sink_publish_box_clock(n);     /* before the drain, so a change prints now */
+	(void)reac_qdisc_follow_clock(&n->qdisc, &n->pacer);
 	reac_pacer_log_drain(&n->pacer, stderr);
 	sink_door_follow(n);           /* before the publishers: a new door starts blank */
 	sink_publish_link_props(n);
