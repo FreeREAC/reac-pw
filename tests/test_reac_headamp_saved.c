@@ -12,7 +12,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "reac_facts_pw.h"
 
 #define CHK(c) do { if (!(c)) { fprintf(stderr, "FAIL: %s (line %d)\n", #c, __LINE__); return 1; } } while (0)
 
@@ -50,6 +49,15 @@ static int cells(const struct reac_headamp_cells *c)
 	return n;
 }
 
+/* The highest step libreac takes for a gain: the range is its own. */
+static uint8_t sens_top(void)
+{
+	uint8_t v = UINT8_MAX;
+	while (v && !reac_headamp_cell_ok(0, REAC_HEADAMP_SENS, v))
+		v--;
+	return v;
+}
+
 /* The cells of every table of `s`. */
 static int held(const struct reac_headamp_bank *s)
 {
@@ -84,8 +92,7 @@ static int test_the_text(void)
 			for (int p = 0; p < REAC_HEADAMP_NPARAMS; p++)
 				CHK(reac_headamp_bank_set(&s, box ? 0xf040ab000000ull + box : 0,
 				                          (uint8_t)ch, (uint8_t)p,
-				                          p == REAC_HEADAMP_SENS ? REAC_HEADAMP_SENS_MAX
-				                                                 : 1) == 0);
+				                          p == REAC_HEADAMP_SENS ? sens_top() : 1) == 0);
 	size_t n = reac_headamp_saved_render(&s, buf, sizeof buf);
 	CHK(n < sizeof buf && buf[n - 1] == '\n' && strlen(buf) == n);
 	CHK(fault_of(buf, &s) == REAC_HEADAMP_SAVED_OK);

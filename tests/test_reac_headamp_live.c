@@ -33,20 +33,33 @@
 /* The box the commands are for: every bit pattern of an address has to survive the word. */
 #define BOX 0xf040abc408bdull
 
-/* Pack/unpack round-trip: the atomicity primitive the whole handoff rests on. */
+/* Pack/unpack round-trip: the atomicity primitive the whole handoff rests on. Every cell a
+ * table can hold comes back whole; which those are is the word's own condition, and libreac
+ * says it (reac_headamp_cell_ok). */
 static int test_pack(void)
 {
-	for (int ch = 0; ch < REAC_MAX_CHANNELS; ch++) {
+	int held[REAC_HEADAMP_NPARAMS] = { 0 };
+
+	for (int ch = 0; ch <= UINT8_MAX; ch++) {
 		for (int p = 0; p < REAC_HEADAMP_NPARAMS; p++) {
-			uint8_t v = (uint8_t)((ch * 7 + p * 13) % REAC_HEADAMP_SENS_STEPS);
-			uint64_t w = reac_headamp_pack(BOX, (uint8_t)ch, (uint8_t)p, v), rm;
-			uint8_t rc, rp, rv;
-			reac_headamp_unpack(w, &rm, &rc, &rp, &rv);
-			if (rm != BOX || rc != ch || rp != p || rv != v)
-				return 0;
+			for (int v = 0; v <= UINT8_MAX; v++) {
+				uint64_t rm;
+				uint8_t rc, rp, rv;
+
+				if (!reac_headamp_cell_ok((uint8_t)ch, (uint8_t)p, (uint8_t)v))
+					continue;
+				reac_headamp_unpack(reac_headamp_pack(BOX, (uint8_t)ch, (uint8_t)p, (uint8_t)v),
+				                    &rm, &rc, &rp, &rv);
+				if (rm != BOX || rc != ch || rp != p || rv != v)
+					return 0;
+				held[p]++;
+			}
 		}
 	}
-	return 1;
+	/* on and off for the switches, more than that for the gain */
+	return held[REAC_HEADAMP_PHANTOM] == 2 * REAC_HEADAMP_MAX_CH &&
+	       held[REAC_HEADAMP_PAD] == 2 * REAC_HEADAMP_MAX_CH &&
+	       held[REAC_HEADAMP_SENS] > 2 * REAC_HEADAMP_MAX_CH;
 }
 
 /* ---- concurrency stressor -------------------------------------------------- */
