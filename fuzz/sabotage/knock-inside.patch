@@ -1,0 +1,16 @@
+Breaks the check of fuzz/fuzz_knock.c:82 (the knock goes on sending after the frame that answered it).
+Caught by the seed input "answered" of fuzz_knock.
+
+diff --git a/src/reac_knock_wire.c b/src/reac_knock_wire.c
+index 57d9522..0dc8a54 100644
+--- a/src/reac_knock_wire.c
++++ b/src/reac_knock_wire.c
+@@ -236,7 +236,7 @@ void reac_knock_wire_answer_taken(struct reac_knock_wire *w)
+ int reac_knock_wire_run(struct reac_knock_wire *w, uint64_t now_ns,
+                         reac_knock_wire_send_fn send, void *ctx)
+ {
+-	if (w->state != REAC_KNOCK_WIRE_KNOCKING || w->fps <= 0)
++	if (w->state == REAC_KNOCK_WIRE_LISTENING || w->fps <= 0)
+ 		return 0;
+ 	int sent = 0;
+ 	uint8_t frame[REAC_FRAME_BYTES];

@@ -54,6 +54,13 @@ funcs() {
 	link) echo src/reac_link_alias.c src/reac_nl.c src/reac_served_mark.c :: copy_attr copy_link reac_nl_talk \
 		reac_link_alias_read reac_link_alias_write reac_served_decide remember \
 		reac_served_mark reac_served_unmark_all ;;
+	ear) echo src/reac_port_ear.c src/reac_own_macs.c :: reac_port_ear_forget reac_port_ear_close \
+		hunt_for reac_port_ear_feed feed_classified reac_port_ear_masters \
+		reac_port_ear_crowded reac_own_macs_has reac_own_echo_screen ;;
+	knock) echo src/reac_knock_wire.c :: backoff_reset reac_knock_wire_init slot_ns \
+		master_at_header reac_knock_wire_period_ns knock_peek knock_open knock_rest \
+		reac_knock_wire_step reac_knock_wire_heard reac_knock_wire_answer_taken \
+		reac_knock_wire_run ;;
 	*) echo "coverage.sh: no function list for harness '$1'" >&2; exit 2 ;;
 	esac
 }

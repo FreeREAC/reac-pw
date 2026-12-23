@@ -1,0 +1,16 @@
+Breaks the check of fuzz/fuzz_ear.c:282 (a full table gives up the place of a VLAN that is still streaming).
+Caught by the seed input "many-vlans" of fuzz_ear.
+
+diff --git a/src/reac_port_ear.c b/src/reac_port_ear.c
+index 0fe0caa..9cae665 100644
+--- a/src/reac_port_ear.c
++++ b/src/reac_port_ear.c
+@@ -111,7 +111,7 @@ static struct reac_hunt *hunt_for(struct reac_port_ear *e, uint16_t vid, uint64_
+ 	} else {
+ 		/* Full: a VLAN silent past libreac's own staleness bar gives its place up. */
+ 		for (int i = 0; i < e->n && at < 0; i++)
+-			if (now > e->v[i].last_ns && now - e->v[i].last_ns > REAC_DISCO_STALE_NS)
++			if (now > e->v[i].last_ns)
+ 				at = i;
+ 		if (at < 0) {
+ 			e->crowded_ns = now;

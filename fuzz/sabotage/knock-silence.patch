@@ -1,0 +1,17 @@
+Breaks the check of fuzz/fuzz_knock.c:125 (a frame that is no evidence of a box or a master does not put the knock off).
+Caught by the seed input "heard-first" of fuzz_knock.
+
+diff --git a/src/reac_knock_wire.c b/src/reac_knock_wire.c
+index 57d9522..eedbd83 100644
+--- a/src/reac_knock_wire.c
++++ b/src/reac_knock_wire.c
+@@ -200,7 +200,8 @@ enum reac_knock_wire_act reac_knock_wire_heard(struct reac_knock_wire *w, uint64
+ 	/* libreac's licence is cancelled by ANY frame and re-opens from it (reac_knock.h: the
+ 	 * cancellation is not a latch), so a wire that answered and went quiet again is knocked
+ 	 * on again, 500 ms after the last frame it carried. */
+-	reac_knock_heard(&w->licence, now_ns);
++	if (evidence)
++		reac_knock_heard(&w->licence, now_ns);
+ 	enum reac_knock_wire_act act = REAC_KNOCK_WIRE_ACT_NONE;
+ 	if (w->state == REAC_KNOCK_WIRE_KNOCKING && evidence) {
+ 		w->state = REAC_KNOCK_WIRE_ANSWERED;
