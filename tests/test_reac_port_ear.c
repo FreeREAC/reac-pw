@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
 
 /* The port's ear, fed libreac's own frames: a desk and a box on M are masters on the VLAN they
- * are on, a cold box's flood and our own echo are not, one forged frame is not. */
+ * are on, a desk that enrols a box still is, a cold box's flood and our own echo are not, one
+ * forged frame is not. */
 #include "reac_port_ear.h"
 #include "reac_facts_pw.h"
 #include <reac/reac.h>
@@ -86,6 +87,25 @@ int main(void)
 		reac_port_ear_feed(&e, 0, f, desk(f, DESK, k % 4 == 0), &own, 5100 * MS + (uint64_t)k * 8 * MS);
 	CHECK(reac_port_ear_masters(&e, 5450 * MS, m, 4, &un) == 1 && !memcmp(m[0].mac, DESK, 6),
 	      "a desk beside a box is not heard");
+	reac_port_ear_close(&e);
+
+	/* A DESK THAT ENROLS A BOX broadcasts the box's own join back (captured: M-200, M-300,
+	 * M-5000), and goes on as the master. A port that stood aside for it stays aside. */
+	e.fd = -1;
+	for (int k = 0; k < 400; k++) {
+		static const uint8_t JOIN[34] = {
+			0xcd, 0xea, 0x04, 0x03, 0x00, 0x14, 0x00, 0x02, 0x00, 0xfe, 0x0f, 0xf0,
+			0x41, 0x0a, 0x00, 0x00, 0x12, 0x12, 0x01, 0x00, 0x06, 0x00, 0x01, 0x00,
+			0x78, 0xf7 };
+		const size_t dn = desk(f, DESK, k % 125 == 0);
+		if (k == 130 || k == 131)
+			memcpy(f + 16, JOIN, sizeof JOIN);
+		reac_port_ear_feed(&e, 0, f, dn, &own, 1000 * MS + (uint64_t)k * 8 * MS);
+		if (k == 129 || k == 132 || k == 399)
+			CHECK(reac_port_ear_masters(&e, 1000 * MS + (uint64_t)k * 8 * MS, m, 4, &un) == 1 &&
+			      m[0].kind == REAC_RIVAL_DESK,
+			      "frame %d: a desk that enrolled a box is no master any more", k);
+	}
 	reac_port_ear_close(&e);
 
 	/* EVERY PLACE TAKEN: a silent VLAN gives way, a live one does not. */
