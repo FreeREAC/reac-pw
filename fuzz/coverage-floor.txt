@@ -7,3 +7,5 @@ rate 102
 role 60
 qdisc 12
 link 180
+ear 95
+knock 192
