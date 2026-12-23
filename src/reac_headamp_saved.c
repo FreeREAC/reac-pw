@@ -169,8 +169,6 @@ size_t reac_headamp_saved_render(const struct reac_headamp_bank *b, char *buf, s
 	size_t n = (size_t)snprintf(buf, buflen, NAME "%d\n", REAC_HEADAMP_SAVED_VERSION);
 	for (int i = 0; i < b->n; i++) {
 		uint8_t m[6];
-		if (!memchr(b->box[i].own.set, 1, sizeof b->box[i].own.set))
-			continue;
 		reac_mac48_unpack(b->box[i].mac48, m);
 		n += (size_t)snprintf(buf + n, buflen - n, "box %02x:%02x:%02x:%02x:%02x:%02x ",
 		                      m[0], m[1], m[2], m[3], m[4], m[5]);

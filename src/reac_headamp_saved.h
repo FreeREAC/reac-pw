@@ -72,9 +72,9 @@ enum reac_headamp_saved_fault reac_headamp_saved_parse(const char *text, size_t 
 
 /* Write the text of `b`.
  *
- * Before: b and buf are not NULL, buflen >= REAC_HEADAMP_SAVED_MAX.
- * After:  the length written, NUL not counted; it is below REAC_HEADAMP_SAVED_MAX. A box
- *         with no cell has no line. */
+ * Before: b and buf are not NULL, buflen >= REAC_HEADAMP_SAVED_MAX; each box of b has a
+ *         cell, as reac_headamp_bank_set and this module leave every bank.
+ * After:  the length written, NUL not counted; it is below REAC_HEADAMP_SAVED_MAX. */
 size_t reac_headamp_saved_render(const struct reac_headamp_bank *b, char *buf, size_t buflen);
 
 /* THE CONFIGURED TABLE BESIDE THE STORED CELLS, and who wins.
