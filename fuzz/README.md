@@ -106,3 +106,17 @@ The seed corpus is binary, written by `fuzz/gen-corpus.c` (`make -C fuzz fuzz-co
 and committed; a seed's name is what the records' `input:` lines name. An input that
 crashes `fuzz-run` is left in `fuzz/findings/`; to reproduce it, run the harness on it:
 `build/fuzz/fuzz_<harness> fuzz/findings/<file>`.
+
+## The two harnesses that link libreac
+
+`fuzz_ear.c` (the port ear's tag strip and its table of hunts, `src/reac_port_ear.c`) and
+`fuzz_knock.c` (the knock, `src/reac_knock_wire.c`) drive readers that are a few lines
+around libreac's classifier, hunt, licence and master. They are built by
+`fuzz/build-wire.sh <libreac source tree> <harness> <output>`, which compiles libreac in
+from its source with the same sanitizers, and start from the seeds of
+`fuzz/corpus-wire/<harness>/`. They are not in `HARNESSES`: they have no mutant records
+and no coverage floor yet.
+
+`fuzz_knock.c` holds the knock to two rules about the wire: a frame leaves only inside a
+knock, and a knock opens only when no frame was heard for `REAC_KNOCK_LISTEN_NS`.
+
