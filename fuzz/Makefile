@@ -15,18 +15,25 @@
 #                                         `not a property` line
 #   make -C fuzz fuzz-coverage            the coverage witness: llvm-cov over the corpus, held
 #                                         to fuzz/coverage-floor.txt and to every check
-#   make -C fuzz fuzz-static              each harness linked fully static, over its corpus
+#   make -C fuzz fuzz-static              each harness linked fully static, over its corpus; the
+#                                         two that link libreac only with FUZZ_LIBREAC
 #   make -C fuzz fuzz-corpus              write fuzz/corpus/ again from fuzz/gen-corpus.c;
 #                                         fuzz-corpus-check: the tree's corpus is what it writes
+#
+# FUZZ_LIBREAC=<libreac source tree>, a path from the top of this tree, compiles libreac into
+# the port ear and the knock in place of the installed package (fuzz/build.sh).
 ROOT          := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))..)
 FUZZ_CC       ?= clang
 FUZZ_TIME     ?= 60
 FUZZ_BUILD    := build/fuzz
-HARNESSES     := segconf pin headamp rate role qdisc link
+HARNESSES     := segconf pin headamp rate role qdisc link ear knock
+FUZZ_LIBREAC  ?=
+# libreac's package has no static library: without its source, ear and knock have no static build
+STATIC        := $(if $(FUZZ_LIBREAC),$(HARNESSES),$(filter-out ear knock,$(HARNESSES)))
 LLVM_COV      ?= llvm-cov
 LLVM_PROFDATA ?= llvm-profdata
 LLVM_READELF  ?= llvm-readelf
-export FUZZ_CC
+export FUZZ_CC FUZZ_LIBREAC
 
 fuzz:
 	cd $(ROOT) && for h in $(HARNESSES); do fuzz/build.sh san $$h $(FUZZ_BUILD)/fuzz_$$h || exit 1; done
@@ -57,11 +64,14 @@ fuzz-static:
 	cd $(ROOT) && set -e; \
 	$(LLVM_READELF) -l $$(command -v $(FUZZ_CC)) | grep -qE 'INTERP|DYNAMIC' || \
 	  { echo "fuzz-static: the test does not see the dynamic link of $(FUZZ_CC) itself"; exit 1; }; \
-	for h in $(HARNESSES); do \
+	for h in $(STATIC); do \
 	  fuzz/build.sh static $$h $(FUZZ_BUILD)/static/fuzz_$$h; \
 	  if $(LLVM_READELF) -l $(FUZZ_BUILD)/static/fuzz_$$h | grep -qE 'INTERP|DYNAMIC'; then \
 	    echo "fuzz-static: fuzz_$$h is not linked static"; exit 1; fi; \
 	  echo "fuzz_$$h, static: $$($(FUZZ_BUILD)/static/fuzz_$$h fuzz/corpus/$$h/*)"; \
+	done; \
+	for h in $(filter-out $(STATIC),$(HARNESSES)); do \
+	  echo "fuzz_$$h, static: not built, it links libreac and FUZZ_LIBREAC names no source tree"; \
 	done
 
 $(ROOT)/$(FUZZ_BUILD)/gen-corpus: $(ROOT)/fuzz/gen-corpus.c
