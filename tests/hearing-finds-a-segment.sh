@@ -346,7 +346,13 @@ fi
 # link returns, so the master still on the peer is heard afresh.
 peer ip link set desk0 down; sleep 4.5
 grep -qE "S_SEGMENT_DROPPED.*\[hear0\]" "$LOG" || { echo "FAIL: no drop after the hold"; cat "$LOG"; exit 1; }
-peer ip link set desk0 up; sleep 5
+peer ip link set desk0 up
+# WAITED FOR, never timed: the hearing starts again on the link event, and how long the
+# grant takes is the runner's load, not this test's subject.
+for i in $(seq 100); do
+	[ "$(grep -c "\[hear0\] segment up" "$LOG")" -ge 2 ] && break
+	sleep 0.2
+done
 [ "$(grep -c "\[hear0\] listening — role auto (autodetected)" "$LOG")" -ge 2 ] || {
 	echo "FAIL: not sniffed again after the drop"; cat "$LOG"; exit 1; }
 [ "$(grep -c "\[hear0\] segment up" "$LOG")" -ge 2 ] || {
