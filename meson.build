@@ -1354,6 +1354,21 @@ test('reac_headamp_refusal_is_visible',
   args : [reac_pw_exe],
   timeout : 180)
 
+# --- whole-binary: the preamp values survive a restart of the daemon -------------------
+#
+# libreac's fake_box is the far end and the wire is what is read. Four parts, each a test:
+# the box is sent its values after a stop and after a crash; another box of the same model in
+# its place is sent none of them, live and after a restart; the configured table against the
+# stored one; files that must be refused, no state directory, and the knob that sends nothing.
+foreach part : ['restart', 'another-box', 'configured', 'refused']
+  test('reac_headamp_kept_' + part,
+    find_program('tests/headamp-kept-over-a-restart.sh'),
+    suite : 'netns',
+    is_parallel : false,
+    args : [reac_pw_exe, fake_box_path, part],
+    timeout : 180)
+endforeach
+
 # --- the namespace tests are a SUITE, and the rpm runs that suite one at a time -------
 #
 # A ratchet, not a rule anyone has to remember: a test that mints a veth pair and a private
