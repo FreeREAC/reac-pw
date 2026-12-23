@@ -73,10 +73,10 @@ which properties it checks.
   line and libreac-transport's env files (`reac_conf_lookup`). The environment is not an
   input a harness may read, the file grammar is libreac-transport's, and what reac-pw adds
   is a table lookup with no parse of its own.
-- **The qdisc policy (`reac_qdisc_arm`, `_disarm`, `_release`)**: it acts on the answers
-  of libreac-transport's etf calls, not on bytes. `fuzz_qdisc` links stand-ins for those
-  calls only so the file links; it never calls the policy. The etf counter read the file
-  used to carry is libreac's `reac_etf_qdisc_stats_read` since 1.0.42 (ONE HOME), fuzzed
+- **The qdisc policy (`reac_qdisc_arm`, `_disarm`, `_release`, `_follow_clock`)**: it acts
+  on the answers of libreac-transport's etf and pacer calls, not on bytes. `fuzz_qdisc`
+  links stand-ins for those calls only so the file links; it never calls the policy. The
+  etf counter read the file used to carry is libreac's `reac_etf_qdisc_stats_read` since 1.0.42 (ONE HOME), fuzzed
   there over a fake rtnetlink kernel; `fuzz_qdisc` keeps the catch-up budget.
 - **The socket of the port ear** (`reac_port_ear_open`, `reac_port_ear_drain`): it opens
   and reads a packet socket. `fuzz_ear` starts one step behind it, with the frame and the
