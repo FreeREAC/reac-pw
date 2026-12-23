@@ -28,10 +28,13 @@
 #                                  to be the witness
 #
 # THE POSITIVE CONTROL IS THE ARM THAT MAKES IT A PROOF. `etfshort` runs the same
-# daemon with the lead cut to 400 us, under the thread's own measured wake tail, so
-# launch times really are missed. The qdisc's drops go up by an order of magnitude
-# and the wire loosens; `late`/`wake-late` does not move. A probe that reports
-# absence has to be shown detecting presence first.
+# daemon with the shortest lead the setting takes, 50 us, and with sleeps that end 75 us
+# late (etf_wire_probe oversleep: the kernel's own timer slack). Then most launch times have
+# passed when the frame gets to the qdisc, on a calm host and on a busy one: the qdisc
+# drops nine frames in ten and the wire loosens, while a wake is still less than a slot
+# late and `wake-late` counts few of them. A short lead alone, which this arm had before,
+# misses only what the host's own wake tail makes late, and a fast host has none. A probe
+# that reports absence has to be shown detecting presence first.
 #
 # ISOLATION, both halves, exactly as tests/etf-qdisc-owned.sh: a user+net+pid
 # namespace with its own veth AND its own PipeWire on a private runtime dir, because
@@ -138,9 +141,9 @@ arm() {
 
 # 1. THE DEFAULT. ETF, the shipped 2500 us lead.
 arm etfdefault "-u REACPW_PACER"
-# 2. THE POSITIVE CONTROL. The same daemon, lead cut under the wake tail: launch
-#    times are really missed, and the instrument has to see it.
-arm etfshort "-u REACPW_PACER REACPW_PACER_LEAD_US=400"
+# 2. THE POSITIVE CONTROL. The same daemon, with sleeps that end later than the lead:
+#    launch times are really missed, and the instrument has to see it.
+arm etfshort "-u REACPW_PACER REACPW_PACER_LEAD_US=50 $PROBE oversleep 75"
 # 3. THE THREAD BACKEND, whose `late` means what it always meant.
 arm thread "REACPW_PACER=thread"
 exit 0
@@ -220,31 +223,35 @@ gt "$WL" 1 || fail "the ETF arm reported only $WL wake-late/s — this run did n
 awk -v w="$WL" -v m="$LM" 'BEGIN{ exit !(w+0 > 5*(m+0)) }' \
 	|| fail "the ETF arm's wake-late ($WL/s) was not 5x its launch misses ($LM/s) — on this run the old figure was not misleading and the lane's premise does not hold"
 
-# 5. THE POSITIVE CONTROL. Cut the lead under the wake tail and launch times really
-#    are missed: the KERNEL's counter moves and so does the wire. The wake figure does
-#    not. A probe that reports absence has to be shown detecting presence first, and
-#    this is that showing.
+# 5. THE POSITIVE CONTROL. Sleep past the lead and launch times really are missed: the
+#    KERNEL's counter moves and so does the wire. The wake figure does not say so. A probe
+#    that reports absence has to be shown detecting presence first, and this is that
+#    showing. What the arm sent is what the qdisc passed and what it dropped.
 D0=$(stat etfdefault drops); P0=$(stat etfdefault packets)
 D1=$(stat etfshort drops);   P1=$(stat etfshort packets)
-[ -n "$D1" ] && [ "$P1" -gt 10000 ] 2>/dev/null \
+[ -n "$D1" ] && [ "$((P1 + D1))" -gt 10000 ] 2>/dev/null \
 	|| fail "the short-lead control did not carry: $(line etfshort-stats)"
 awk -v d0="$D0" -v p0="$P0" -v d1="$D1" -v p1="$P1" '
 	BEGIN { r0=(d0+0)/(p0+0); r1=(d1+0)/(p1+0);
-	        printf "  control: drop rate %.2e (lead 2500) -> %.2e (lead 400)\n", r0, r1;
-	        exit !(r1 > 2*r0 && r1 > 0) }' \
-	|| fail "shrinking the lead to 400 us did not raise the qdisc's drop rate ($D0/$P0 -> $D1/$P1) — this instrument has not been shown to detect a launch miss at all"
+	        printf "  control: drop rate %.2e (lead 2500) -> %.2e (lead 50)\n", r0, r1;
+	        exit !(r1 > 10*r0 && r1 > 0) }' \
+	|| fail "sleeping past the lead did not raise the qdisc's drop rate ($D0/$P0 -> $D1/$P1) — this instrument has not been shown to detect a launch miss at all"
 # The same control from OUTSIDE the daemon, when the wire instrument is present: a
 # missed launch is a frame that never left, and pace_hist counts the gap it leaves.
 L1P5_0=$(wire etfdefault 'late1p5'); L1P5_1=$(wire etfshort 'late1p5')
 if [ -n "$L1P5_0" ] && [ -n "$L1P5_1" ]; then
 	awk -v a="$L1P5_0" -v b="$L1P5_1" 'BEGIN{ exit !(b+0 > 5*(a+0) && b+0 > 20) }' \
 		|| fail "the short-lead arm's WIRE did not loosen (late>=1.5x: $L1P5_0 -> $L1P5_1) — the control did not actually break anything, so it controls nothing"
-	echo "  control: wire late>=1.5x $L1P5_0 (lead 2500) -> $L1P5_1 (lead 400)"
+	echo "  control: wire late>=1.5x $L1P5_0 (lead 2500) -> $L1P5_1 (lead 50)"
 fi
-WL1=$(hnum etfshort 'wake-late')
-awk -v a="$WL" -v b="$WL1" 'BEGIN{ exit !(b+0 > 5*(a+0)) }' \
-	&& fail "the wake figure tracked the fault ($WL -> $WL1 /s); the claim that it is blind to the wire does not hold in this run"
-echo "  the wake figure did not track the fault: $WL/s -> $WL1/s while the drops and the wire did"
+# The same two figures as in 4, and now the other way round: there the wakes were many and
+# the misses few, here the misses are many and the wakes few. So neither is a measure of
+# the other.
+WL1=$(hnum etfshort 'wake-late'); LM1=$(hnum etfshort 'launch-miss')
+[ -n "$WL1" ] && [ -n "$LM1" ] || fail "could not read the control's figures: $(line etfshort-health)"
+awk -v w="$WL1" -v m="$LM1" 'BEGIN{ exit !(m+0 > 5*(w+0)) }' \
+	|| fail "the control's launch misses ($LM1/s) were not 5x its wake-late ($WL1/s); the claim that the wake figure is blind to the wire does not hold in this run"
+echo "  the wake figure did not say so: $LM1 launch misses/s on $WL1 wake-late/s (default lead: $LM on $WL)"
 
 # 6. THE WIRE, from the far end. ETF's release instant is tighter than the thread's
 #    under the same load, while both report the same order of late wakes.
