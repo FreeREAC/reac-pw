@@ -312,6 +312,8 @@ fi
   (FreeREAC/libreac#127).
 - The sink steers by the ring it fills, and what the slave role sends is two graph cycles old at
   the most (FreeREAC/libreac#127).
+- A port that stood aside for a desk stays aside when the desk enrols a stagebox
+  (FreeREAC/libreac#129).
 - A port that is down no longer keeps a thread busy (#178).
 - Packaging: libreac is floored at 1.13.0, at build and at run time.
 
