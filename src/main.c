@@ -110,6 +110,7 @@
 
 #include <pipewire/pipewire.h>
 #include <reac/reac.h>
+#include "reac_io_ready.h"
 #include "reac_facts_pw.h"   /* every protocol number, from its one declaration */
 #include <reac/reac_capture.h>
 #include <sys/ioctl.h>
@@ -3375,11 +3376,11 @@ static void sniffer_drain(struct sniffer *sn)
 	}
 }
 
-/* A sniffer's socket is readable. */
+/* A sniffer's socket is readable, or has an error to read (reac_io_ready.h). */
 static void on_sniff_io(void *data, int fd, uint32_t mask)
 {
 	(void)fd;
-	if (!(mask & SPA_IO_IN))
+	if (!reac_io_ready(mask))
 		return;
 	sniffer_drain(data);
 }
@@ -4043,7 +4044,7 @@ static void on_topo_io(void *data, int fd, uint32_t mask)
 {
 	struct topo_tap *tp = data;
 	(void)fd;  /* the tap reads through its own handle; the loop only wakes us */
-	if (!(mask & SPA_IO_IN))
+	if (!reac_io_ready(mask))
 		return;
 	uint64_t now = monotonic_ns();
 	for (int i = 0; i < 256; i++) {
@@ -4846,7 +4847,7 @@ static void on_hearing_nl_io(void *data, int fd, uint32_t mask)
 {
 	(void)fd;
 	struct hearing *h = data;
-	if (mask & SPA_IO_IN) {
+	if (reac_io_ready(mask)) {
 		reac_ifscan_drain(&h->scan, monotonic_ns());
 		/* THE HOLD GOES ON AS THE CARRIER GOES AWAY, not a poll later. */
 		reac_ptab_links(&g_ports, monotonic_ns());

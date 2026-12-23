@@ -49,6 +49,7 @@
 #include "reac_node_ensure.h"    /* the shared same-box-or-rebuild decision (§ below) */
 #include "reac_box_row.h"        /* matched row, or one built from the declared widths */
 #include <reac/reac_arbitration.h>
+#include "reac_io_ready.h"
 #include "reac_lat.h"        /* ProcessLatency smoothing */
 #include "reac_qdisc.h"      /* the daemon owns the etf qdisc on the device it binds */
 #include "reac_launch_report.h"
@@ -2254,7 +2255,7 @@ static void on_link_io(void *data, int fd, uint32_t mask)
 {
 	(void)fd;
 	struct reac_sink_node *n = data;
-	if (!(mask & SPA_IO_IN))
+	if (!reac_io_ready(mask))
 		return;
 	enum reac_link_edge e = reac_linkmon_drain(&n->linkmon);
 	if (e == REAC_LINK_EDGE_NONE)

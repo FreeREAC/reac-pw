@@ -1219,6 +1219,17 @@ test('reac_no_box_no_node',
   args : [reac_pw_exe, fake_box_path],
   timeout : 300)
 
+# --- whole-binary test: a port that is down costs no CPU (#138) ---------------------------
+#
+# A served box whose port goes down leaves sockets with ENETDOWN on them; the main loop turned
+# on them at 100 % of a core. The daemon's own CPU time is read in each state.
+test('reac_a_port_that_is_down_costs_nothing',
+  find_program('tests/a-port-that-is-down-costs-nothing.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [reac_pw_exe, fake_box_path],
+  timeout : 180)
+
 # --- whole-binary test: the pair and the roster OUTLIVE A PIPEWIRE RESTART ---------------
 #
 # Desk 2026-09-23 13:44 (reac-pw-boot-2026-09-23): pipewire.service
