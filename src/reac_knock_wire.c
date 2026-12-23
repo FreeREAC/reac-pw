@@ -197,9 +197,9 @@ enum reac_knock_wire_act reac_knock_wire_heard(struct reac_knock_wire *w, uint64
 			w->due_ns = now_ns;
 		}
 	}
-	/* libreac's licence is cancelled by ANY frame and re-opens from it (reac_knock.h: the
-	 * cancellation is not a latch), so a wire that answered and went quiet again is knocked
-	 * on again, 500 ms after the last frame it carried. */
+	/* A frame cancels an OBSERVATION, which re-opens from it. A licence that has bought its
+	 * knock is spent (libreac reac_knock.c): a wire that answered is knocked on again after a
+	 * fresh init, the one it gets when the segment the answer made is gone. */
 	reac_knock_heard(&w->licence, now_ns);
 	enum reac_knock_wire_act act = REAC_KNOCK_WIRE_ACT_NONE;
 	if (w->state == REAC_KNOCK_WIRE_KNOCKING && evidence) {
