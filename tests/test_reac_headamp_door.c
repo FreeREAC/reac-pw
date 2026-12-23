@@ -132,10 +132,11 @@ int main(void)
 	n->pacer_open = 1;
 	n->box_rows.cur = -1;
 	reac_headamp_tx_init(&n->pacer.headamp);
-	n->pacer.declared_in = REAC_BOX_S1608_IN;
-	n->pacer.declared_out = 8;
+	const struct reac_box_model *box = reac_box_catalogue_by_width(REAC_BOX_S1608_IN);
+	n->pacer.declared_in = box->in_ch;   /* the row's own widths, as the box declares them */
+	n->pacer.declared_out = box->out_ch;
 	n->pacer.rx_identity.has_reac_version = 1;
-	atomic_store(&n->pacer.recognized_box, reac_box_catalogue_by_width(REAC_BOX_S1608_IN));
+	atomic_store(&n->pacer.recognized_box, box);
 	atomic_store(&n->pacer.recognized_headamp_base, 32);
 	/* DECLARED BUT NOT JOINED: there is no address to keep a cell under. */
 	CHK(sink_headamp_capability(n) == REAC_HEADAMP_REFUSE_NO_BOX);
