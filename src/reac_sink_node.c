@@ -201,10 +201,11 @@ struct reac_sink_node {
 	 * sink_publish_headamp_props stamps it, both on the loop thread, so plain
 	 * fields are enough and no second copy of the send table crosses to RT.
 	 *
-	 * ha_asserted mirrors the cells the door ACCEPTED and handed to the pacer.
-	 * One writer: every cell in it went to reac_pacer_headamp_set in the same
-	 * statement, so it cannot drift from the table the pacer re-pushes at
-	 * establishment. It survives a box drop deliberately — that table is exactly
+	 * ha_asserted mirrors the cells the door ACCEPTED and the pacer TOOK.
+	 * One writer, sink_headamp_send: a cell enters it only when
+	 * reac_pacer_headamp_set returned 1 for it, so it cannot drift from the table
+	 * the pacer re-pushes at establishment. It survives a box drop deliberately —
+	 * that table is exactly
 	 * what a re-establishment replays, so clearing it would erase the thing the
 	 * replay is for.
 	 *
@@ -214,6 +215,11 @@ struct reac_sink_node {
 	 * because they are true whether or not anybody has written.
 	 * *_last are the shadows, seeded to values no real answer equals. */
 	struct reac_headamp_asserted ha_asserted;
+	/* The accepted cells the pacer's command ring had no room for (it holds
+	 * REAC_HEADAMP_CMD_RING between two frames). They are in no send table yet, so
+	 * they are not in ha_asserted either; sink_headamp_flush hands them over at the
+	 * next publish. MAIN-LOOP-only. */
+	struct reac_headamp_asserted ha_waiting;
 	enum reac_headamp_refuse ha_write_refused;
 	enum reac_headamp_refuse ha_refused_last;
 	const char *ha_state_last;
@@ -971,6 +977,46 @@ static void on_param_changed(void *data, uint32_t id, const struct spa_pod *para
 		sink_publish(n);
 }
 
+/* ONE ACCEPTED CELL TO THE SENDER, recorded as asserted only when the sender took it.
+ * The pacer's command ring holds REAC_HEADAMP_CMD_RING cells between two frames and
+ * refuses the rest. A refused cell waits in ha_waiting and sink_headamp_flush hands it
+ * over at the next publish; a cell written again while it waits is replaced, so the
+ * newest value is the only one that goes to the wire. MAIN LOOP only.
+ *
+ * Before: the door accepted the cell (reac_headamp_prop_parse_result's bounds).
+ * After:  returns 1 and the cell is in ha_asserted and queued for the send table, or
+ *         returns 0 and the cell is in ha_waiting and in neither of the other two. */
+static int sink_headamp_send(struct reac_sink_node *n, uint8_t ch, uint8_t param,
+                             uint8_t value)
+{
+	if (ch >= REAC_HEADAMP_MAX_CH || param >= REAC_HEADAMP_NPARAMS)
+		return 0;
+	n->ha_waiting.set[ch][param] = 0;
+	if (reac_pacer_headamp_set(&n->pacer, ch, param, value)) {
+		reac_headamp_asserted_set(&n->ha_asserted, ch, param, value);
+		return 1;
+	}
+	reac_headamp_asserted_set(&n->ha_waiting, ch, param, value);
+	return 0;
+}
+
+/* The cells the sender had no room for, handed over again. MAIN LOOP only, on every
+ * publish. It stops at the first cell the sender still refuses: the rest wait for the
+ * next publish.
+ *
+ * After: every cell that left ha_waiting is in ha_asserted and queued for the send table. */
+static void sink_headamp_flush(struct reac_sink_node *n)
+{
+	if (!n->pacer_open)
+		return;
+	for (int ch = 0; ch < REAC_HEADAMP_MAX_CH; ch++)
+		for (int p = 0; p < REAC_HEADAMP_NPARAMS; p++)
+			if (n->ha_waiting.set[ch][p] &&
+			    !sink_headamp_send(n, (uint8_t)ch, (uint8_t)p,
+			                       n->ha_waiting.value[ch][p]))
+				return;
+}
+
 /* THE SEGMENT'S WRITE DOOR: the reac.headamp.* / reac.cfg.rate / reac.cfg.role
  * assertions a Props object carries under SPA_PROP_params. Reached from this node's
  * own Props, and from reac-capture's when the box has no outputs and the door lives
@@ -992,8 +1038,9 @@ static void sink_door_assert(struct reac_sink_node *n, const struct spa_pod *par
 	 * box-master node (no pacer at all, reac_sink_node_new returns before opening
 	 * one) from being handed a cell it has no thread to apply. Otherwise the parse's
 	 * own refusal stands as the last write's answer, and every ACCEPTED cell is
-	 * mirrored into ha_asserted in the same statement that sends it, so the readback
-	 * cannot claim a cell the wire never carried. sink_publish_headamp_props stamps
+	 * mirrored into ha_asserted by the statement that sends it and only when the
+	 * sender took it (sink_headamp_send), so the readback cannot claim a cell the
+	 * wire never carried. sink_publish_headamp_props stamps
 	 * all of it on the next 200 ms tick. */
 	struct reac_headamp_setting ha[REAC_HEADAMP_MAX_CH * REAC_HEADAMP_NPARAMS];
 	struct reac_headamp_prop_result hres;
@@ -1002,12 +1049,14 @@ static void sink_door_assert(struct reac_sink_node *n, const struct spa_pod *par
 	if (hres.keys > 0) {
 		if (sink_headamp_capability(n) == REAC_HEADAMP_REFUSE_NONE) {
 			n->ha_write_refused = hres.refusal;
-			for (int i = 0; i < nha; i++) {
-				reac_pacer_headamp_set(&n->pacer, ha[i].ch, ha[i].param,
-				                       ha[i].value);
-				reac_headamp_asserted_set(&n->ha_asserted, ha[i].ch,
-				                          ha[i].param, ha[i].value);
-			}
+			int waiting = 0;
+			for (int i = 0; i < nha; i++)
+				waiting += !sink_headamp_send(n, ha[i].ch, ha[i].param,
+				                              ha[i].value);
+			if (waiting)
+				fprintf(stderr, "reac-pw: head-amp: %d of the %d cells of one write "
+				        "did not fit the sender's queue. They are sent, and "
+				        "asserted, from the next publish on\n", waiting, nha);
 		}
 		/* A capability refusal needs no record here: it is a standing fact of
 		 * the segment that the publisher re-derives, and it must not be cleared
@@ -1597,6 +1646,8 @@ static void sink_publish_headamp_props(struct reac_sink_node *n)
 {
 	if (!sink_has_door(n))
 		return;
+
+	sink_headamp_flush(n);   /* before the render: what goes over now is asserted now */
 
 	enum reac_headamp_refuse cap = sink_headamp_capability(n);
 	enum reac_headamp_refuse refused =
