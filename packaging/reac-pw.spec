@@ -306,6 +306,13 @@ fi
 - The 48 V, pad and gain a client sets are kept over a restart, for the box they were set on.
 - A box plugged in after another no longer gets the 48 V of the first (FreeREAC/libreac#117).
 - A box heard while the master still probes is no refusal (FreeREAC/libreac#120).
+- When the system clock is set back the launch queue is renewed, so the master is not silent
+  until the clock has caught up (FreeREAC/libreac#127).
+- A master whose port is kept silent sends nothing, also while the clock is set back
+  (FreeREAC/libreac#127).
+- The sink steers by the ring it fills, and what the slave role sends is two graph cycles old at
+  the most (FreeREAC/libreac#127).
+- A port that is down no longer keeps a thread busy (#178).
 - Packaging: libreac is floored at 1.13.0, at build and at run time.
 
 * Sat Nov 21 2026 Pau Aliagas <linuxnow@gmail.com> - 1.0.45-1
