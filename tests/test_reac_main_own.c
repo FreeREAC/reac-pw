@@ -342,9 +342,57 @@ static int test_conf_values_are_whole(void)
 	return 0;
 }
 
+/* ---- the serve gate: the last question before a socket that sends ---------------- */
+/* Every socket this process asks for, refused and counted: the engines start with one. */
+static int g_sockets;
+int socket(int domain, int type, int protocol)
+{
+	(void)domain; (void)type; (void)protocol;
+	g_sockets++;
+	errno = EPERM;
+	return -1;
+}
+
+/* The sockets a serve of lo (every machine has one), pinned `master`, asked for while its port is in `state`. The
+ * loop above it asks may_send too and normally stops first; here nothing stands before it. */
+static int sockets_of_a_serve(enum reac_port_state state, int *slot_free)
+{
+	static struct hearing h;
+	static struct listener slot[1];
+	memset(&h, 0, sizeof h);
+	memset(slot, 0, sizeof slot);
+	h.listeners = slot;
+	h.n_slots = 1;
+	memset(&g_ports, 0, sizeof g_ports);
+	g_ports.open = 1;
+	snprintf(g_ports.port[0].name, sizeof g_ports.port[0].name, "lo");
+	g_ports.port[0].present = 1;
+	g_ports.n_seg = 1;
+	snprintf(g_ports.seg[0].name, sizeof g_ports.seg[0].name, "lo");
+	g_ports.port[0].guard.state = state;
+	g_sockets = 0;
+	hearing_serve(&h, "lo", NULL);
+	*slot_free = !slot[0].opened && slot[0].cfg.tag[0] == '\0';
+	memset(&g_ports, 0, sizeof g_ports);
+	return g_sockets;
+}
+
+static int test_serve_gate(void)
+{
+	int slot_free = 0;
+	CHK(home_with_conf("[segment lo]\nrole = master\n") == 0);
+	clear_env();
+	CHK(sockets_of_a_serve(REAC_PORT_LISTENING, &slot_free) == 0);
+	CHK(slot_free);
+	/* the control: the same serve on a port that may send does ask for one */
+	CHK(sockets_of_a_serve(REAC_PORT_CLEAR, &slot_free) > 0);
+	return 0;
+}
+
 int main(void)
 {
 	int rc = 0;
+	rc |= test_serve_gate();
 	rc |= test_role_keys();
 	rc |= test_box_row();
 	rc |= test_layered_keys();

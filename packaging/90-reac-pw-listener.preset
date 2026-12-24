@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
+#
+# Installed as /usr/lib/systemd/system-preset/90-reac-pw-listener.preset. A SYSTEM unit that
+# puts back the kernel drop reac-pw installed on a Listener port, and nothing else.
+enable reac-pw-listener.service

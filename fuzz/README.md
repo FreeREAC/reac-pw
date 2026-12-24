@@ -1,20 +1,24 @@
 # The fuzz harnesses of reac-pw
 
 reac-pw parses untrusted input of its own, beside the REAC frames libreac parses: the
-operator's configuration, the control writes a PipeWire client sets on a node, and the
-rtnetlink replies of the kernel. Each reader of that input has one libFuzzer harness
-here. libreac's own readers (the frames, the control blocks, the identity pages, the
-discovery) are libreac's to fuzz, and its harnesses do: no harness here drives them.
+operator's configuration, the preamp values it stored itself, the control writes a PipeWire client sets on a node, the
+rtnetlink replies of the kernel, and the frames of a wire no segment serves yet. Each
+reader of that input has one libFuzzer harness here. libreac's own readers (the frames,
+the control blocks, the identity pages, the discovery) are libreac's to fuzz, and its
+harnesses do: no harness here is for them.
 
 | harness | reader | what it parses |
 |---|---|---|
-| `fuzz_segconf` | `src/reac_segconf.c`, `src/reac_declared_vlan.c` | `reac-pw.conf` and its drop-ins, and the VLAN segments they declare |
+| `fuzz_segconf` | `src/reac_segconf.c`, `src/reac_declared_vlan.c` | `reac-pw.conf` and its drop-ins: the VLAN segments, trunks and ports they declare |
 | `fuzz_pin` | `src/reac_box_pin.c` | the `--box MODEL[:LABEL]` pin |
 | `fuzz_headamp` | `src/reac_headamp_prop.c` | the `reac.headamp.<ch>.<param>` cells of a Props write |
+| `fuzz_saved` | `src/reac_headamp_saved.c` | the file a segment's preamp values are kept in, and the configured table beside them |
 | `fuzz_rate` | `src/reac_rate_cfg.c` | the `reac.cfg.rate` Props write and the decision on it |
 | `fuzz_role` | `src/reac_role_cfg.c` | the `reac.cfg.role` Props write and its answer |
 | `fuzz_qdisc` | `src/reac_qdisc.c` (`reac_qdisc_etf_catchup_slots`) | leads and frame rates for the catch-up budget |
-| `fuzz_link` | `src/reac_link_alias.c`, `src/reac_served_mark.c` | the RTM_GETLINK reply of an alias and link kind, the RTM_NEWLINK that writes one, and the marking policy over them |
+| `fuzz_link` | `src/reac_link_alias.c`, `src/reac_nl.c`, `src/reac_served_mark.c` | the RTM_GETLINK reply of an alias and link kind, the RTM_NEWLINK that writes one, and the marking policy over them |
+| `fuzz_ear` | `src/reac_port_ear.c`, `src/reac_own_macs.c` (`reac_own_echo_screen`) | the frames of a guarded port: the VLAN tags taken out of each, and the table of VLANs and their hunts |
+| `fuzz_knock` | `src/reac_knock_wire.c` | the frames heard on a wire nobody has claimed, and what the knock sends there |
 
 Each harness's header says how it reads its input, where its expectations come from and
 which properties it checks.
@@ -55,9 +59,10 @@ which properties it checks.
   (`src/reac_served_mark.c`): the harness points that policy's stream
   (`reac_served_say_to`) at a buffer in memory, so it decides and formats exactly as it
   does in the daemon and the run writes nothing.
-- **No harness links libreac**, only its headers. The box-model table the config reader
-  and the pin look tokens up in is `fuzz/catalogue.c`, the rows of libreac 1.8.0;
-  libreac's harnesses prove its own tables.
+- **No harness but `fuzz_ear` and `fuzz_knock` links libreac**; the others take only its
+  headers. The box-model table the config reader and the pin look tokens up in is
+  `fuzz/catalogue.c`, the rows of libreac 1.8.0; libreac's harnesses prove its own
+  tables.
 
 ## What has no harness, and why
 
@@ -68,11 +73,16 @@ which properties it checks.
   line and libreac-transport's env files (`reac_conf_lookup`). The environment is not an
   input a harness may read, the file grammar is libreac-transport's, and what reac-pw adds
   is a table lookup with no parse of its own.
-- **The qdisc policy (`reac_qdisc_arm`, `_disarm`, `_release`)**: it acts on the answers
-  of libreac-transport's etf calls, not on bytes. `fuzz_qdisc` links stand-ins for those
-  calls only so the file links; it never calls the policy. The etf counter read the file
-  used to carry is libreac's `reac_etf_qdisc_stats_read` since 1.0.42 (ONE HOME), fuzzed
+- **The qdisc policy (`reac_qdisc_arm`, `_disarm`, `_release`, `_follow_clock`)**: it acts
+  on the answers of libreac-transport's etf and pacer calls, not on bytes. `fuzz_qdisc`
+  links stand-ins for those calls only so the file links; it never calls the policy. The
+  etf counter read the file used to carry is libreac's `reac_etf_qdisc_stats_read` since 1.0.42 (ONE HOME), fuzzed
   there over a fake rtnetlink kernel; `fuzz_qdisc` keeps the catch-up budget.
+- **The socket of the port ear** (`reac_port_ear_open`, `reac_port_ear_drain`): it opens
+  and reads a packet socket. `fuzz_ear` starts one step behind it, with the frame and the
+  VLAN tag the socket's auxiliary data gives.
+- **The wake ladder of the knock (`reac_knock_ladder_step`)**: its inputs are counters and
+  facts about the link, not bytes.
 - **The topology tap of `src/main.c`**: the daemon reads it through libreac's
   `reac_topo_tap_read`, which holds the one read of the kernel's packet socket (the
   ifindex and packet type of `struct sockaddr_ll`, the VLAN tag of the auxdata) and
@@ -90,8 +100,8 @@ which properties it checks.
 
 ## Running them
 
-The harnesses need clang with libFuzzer, llvm-cov, the static libc, and the libreac,
-libreac-transport and SPA headers (`dnf install clang compiler-rt llvm glibc-static
+The harnesses need clang with libFuzzer, llvm-cov, the static libc, libreac,
+libreac-transport and the SPA headers (`dnf install clang compiler-rt llvm glibc-static
 pipewire-devel libreac-devel libreac-transport-devel`). From the top of the tree:
 
     make -C fuzz fuzz                    # every harness, with ASan and UBSan
@@ -102,7 +112,39 @@ pipewire-devel libreac-devel libreac-transport-devel`). From the top of the tree
     make -C fuzz fuzz-static             # each harness linked fully static
     make -C fuzz fuzz-corpus-check       # the corpus is what fuzz/gen-corpus.c writes
 
+`fuzz_saved`, `fuzz_ear` and `fuzz_knock` link the installed libreac; `FUZZ_LIBREAC=<libreac source
+tree>` in front of any of these compiles that tree into them instead (below).
+
 The seed corpus is binary, written by `fuzz/gen-corpus.c` (`make -C fuzz fuzz-corpus`)
 and committed; a seed's name is what the records' `input:` lines name. An input that
 crashes `fuzz-run` is left in `fuzz/findings/`; to reproduce it, run the harness on it:
 `build/fuzz/fuzz_<harness> fuzz/findings/<file>`.
+
+## The three harnesses that link libreac
+
+`fuzz_ear` and `fuzz_knock` drive readers that are a few lines around libreac's
+classifier, hunt, licence and master, and what those lines do is what libreac answers;
+`fuzz_saved` drives one that reads into libreac's table of a box's preamps. So
+they link it, and they keep every rule above: records, sabotage patches, a coverage floor
+and seeds of `fuzz/gen-corpus.c`. Their checks, their records and their floors are about
+reac-pw's lines; which peer is a master, or what a control frame is, stays libreac's to
+prove.
+
+`fuzz/build.sh` links them one of two ways:
+
+- **the installed package**, by pkg-config, as the daemon links it. This is what CI runs:
+  the build takes libreac from the package and from nowhere else
+  (`tests/libreac-is-a-floored-package-dependency.sh`). libreac itself is then not
+  instrumented, so a bad read inside it shows only where it passes through a call
+  AddressSanitizer wraps. The package has no static library, so `fuzz-static` leaves these
+  three out and says so;
+- **a libreac source tree**, with `FUZZ_LIBREAC` naming it by a path from the top of this
+  tree: `FUZZ_LIBREAC=../libreac make -C fuzz fuzz-run`. Its sources are compiled in with
+  the harness's own flags, so the sanitizers and the fuzzer's coverage see inside libreac,
+  and `fuzz-static` links these three as well.
+
+`fuzz_ear` includes `src/reac_port_ear.c`, to hand its frame step a buffer of exactly the
+frame's length, and stands between the ear and libreac's hunt, to see what each hunt is
+offered. `fuzz_knock` holds the knock to two rules about the wire, among its other checks:
+a frame leaves only inside a knock, and a knock opens only when no frame was heard for
+`REAC_KNOCK_LISTEN_NS`.

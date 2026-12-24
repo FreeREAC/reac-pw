@@ -2,10 +2,9 @@ Breaks the check of fuzz/fuzz_link.c:555 (a text shorter than its buffer is ende
 Caught by the seed input "read-served" of fuzz_link.
 
 diff --git a/src/reac_link_alias.c b/src/reac_link_alias.c
-index ff9cfea..913e667 100644
 --- a/src/reac_link_alias.c
 +++ b/src/reac_link_alias.c
-@@ -32,7 +32,7 @@ static void copy_attr(const struct rtattr *a, char *out, size_t n)
+@@ -31,7 +31,7 @@
  	if (k >= n)
  		k = n - 1;
  	memcpy(out, s, k);
@@ -13,4 +12,4 @@ index ff9cfea..913e667 100644
 +	out[n - 1] = '\0';
  }
  
- /* Send one request and read the answer until its ACK or its RTM_NEWLINK. */
+ /* The kind and the alias an RTM_NEWLINK carries, into the buffers that were given. */

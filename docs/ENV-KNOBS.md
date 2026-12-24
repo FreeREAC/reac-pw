@@ -63,7 +63,7 @@ behaviour unchanged.
 | `REAC_TX=IFNAME` | The REAC TX NIC for this segment (master: the downstream sink; slave: the upstream return + handshake socket). | the same interface as the live/RX NIC |
 | `REAC_MIXER=m200\|m300\|m5000` | Master role: which desk name reac-pw logs as. Does not set the wire's pace-code byte — that comes from `--rate` alone, and grants are box-defined, so any box locks regardless of profile. | `m200` |
 | `REAC_NAME=NAME` | PipeWire node suffix (`reac-capture.NAME`, `reac-playback.NAME`) so more than one segment can coexist in the graph. | the interface name |
-| `REAC_HEADAMP="CH:PARAM:VALUE ..."` | Master role: the per-channel head-amp table the master re-asserts to the box (space or comma separated). `CH` is the head-amp channel, `PARAM` is `phantom`\|`pad`\|`sens`, `VALUE` is 0/1 for phantom/pad or a raw SENS code. | unset (nothing re-asserted) |
+| `REAC_HEADAMP="CH:PARAM:VALUE ..."` | Master role: the per-channel head-amp table the master sends to every box (space or comma separated). A cell a client set on a box since wins over it there ([What the daemon keeps](#what-the-daemon-keeps)). `CH` is the head-amp channel, `PARAM` is `phantom`\|`pad`\|`sens`, `VALUE` is 0/1 for phantom/pad or a raw SENS code. | unset (nothing configured) |
 | `REAC_BOX_CHANNELS=N` | Slave role: our own declared input width (even, 2..40; 8 = S-0808, 16 = S-1608, 32 = S-4000S). Sets the cold-connect/upstream/heartbeat width. **IGNORED under `role = box`** (2026-09-17 spec §2a, §5): a box row's `in_ch`/`out_ch` are its only width, and the key is read there only to be NAMED as ignored at start. | 16 |
 | `REAC_SRC_MAC=aa:bb:cc:dd:ee:ff` / `REAC_SRC_MAC_<segment>` | Our on-wire source MAC. | the TX NIC's own hardware address |
 | `REAC_RATE=44100\|48000\|96000` | The REAC sample rate for a segment. A master defines the rate; a slave auto-detects it from the wire cadence. | 96000 (master); auto-detected (slave) |
@@ -91,6 +91,35 @@ behaviour unchanged.
 | `REACPW_RT_PRIO=<1..99>` | `SCHED_FIFO` priority for the wire-clock threads (the master pacer, the slave upstream engine) — neither is part of the PipeWire graph. The built-in sits below the whole audio graph on purpose, so a late wire slot never preempts the cycle that fills its own ring. Raise it only on a host whose PipeWire graph runs elsewhere. A value outside 1..99 is refused. | built-in 45 |
 | `REACPW_LINK_MBIT=<n>` / `REACPW_LINK_MBIT_<port>=<n>` | What the PHYSICAL port carries, in Mbit/s, for the link-budget admission that refuses a second REAC master on one wire. OVERRIDES `/sys/class/net/<port>/speed`, which reports a veth as 10 Gbit, does not exist in a network namespace, and on a real NIC reports the NEGOTIATION and not a slower uplink behind it. `<port>` is the physical port's name, never a VLAN's — a VLAN's budget is its parent's. The range is 1..1000000. Host-wide, `REACPW_LINK_MBIT` that is `0`, out of range or not a whole number is REFUSED at start (exit 2, named). Per port, `REACPW_LINK_MBIT_<port>` out of range is IGNORED with a line naming it, and the speed is treated as unknown; unknown never refuses. | the port's own `speed`, or unknown |
 | `REACPW_LAUNCH_STAMPS=<N>` | Master role, `etf` only (the hardware launch, reac-pw#98): every Nth frame asks the NIC for its TX hardware stamp, and the health line appends `launch-stamps [<if>] n=… error mean/sd/p50/p99/p99.9/min/max ns`, the NIC's stamp minus the frame's launch time. N is a frame count in 1..1000000; anything else is refused by name and the stamps stay off. A refusal to arm (not on etf, running, already armed, no memory, or the NIC cannot stamp on transmit) is named in the journal. Per segment through the conf layers. | unset (off) |
+
+## What the daemon keeps
+
+The preamp values a client sets, 48 V, pad and gain, are kept over a restart of the daemon,
+each for the box it was set on.
+
+- **For the box, by its MAC.** A box that comes back is sent its own values in the first
+  scene of its establishment, after a restart of the daemon, a power-cycle or a replug.
+  Another box in its place, of the same model or not, is sent none of them: it gets the
+  configured table (`REAC_HEADAMP`, `--headamp`) and the defaults, 48 V off, until a client
+  writes. The log says so once. The last eight boxes a value was set on are kept.
+- **For the segment.** There is one file for each interface name, so a box moved to another
+  interface starts there with the configured table and the defaults.
+- **Where.** `headamp-<interface>` in `$STATE_DIRECTORY` (the packaged unit's
+  `StateDirectory=reac-pw`), else in `$XDG_STATE_HOME/reac-pw`, else in
+  `~/.local/state/reac-pw`. With no directory that can be written the daemon works, says so
+  once, and forgets the values when it stops.
+- **When.** At most once a second after a change, and at a normal stop. A daemon that is
+  killed loses the last second.
+- **Stored or configured.** What was set last wins. A stored value stands over the
+  configured one, unless that cell is new in the configuration or was changed there since
+  the file was written.
+- **A file it does not trust is refused whole**: a wrong checksum, another version, a value
+  out of range or any line the daemon would not write itself. The log names the file and
+  the reason, and the segment starts as with no file.
+
+To forget a segment's values, stop the daemon and delete its file. `REACPW_NO_HEADAMP=1`
+sends nothing, and neither reads nor writes the file; nor does a segment whose box is the
+master, or one the daemon only listens to.
 
 ## `REACPW_CLOCK_REF` — reference quality tiers
 

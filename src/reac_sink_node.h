@@ -69,9 +69,12 @@ struct reac_sink_cfg {
 	const char *inst;         /* per-instance node suffix -> "reac-playback.<inst>"
 	                           * so one master per REAC VLAN coexists. NULL = bare. */
 	const char *label;        /* operator box name for the node description        */
-	/* Optional MASTER head-amp send table, forwarded to the pacer. */
-	const struct reac_headamp_setting *headamps;
-	int n_headamps;
+	/* Optional MASTER head-amp values, for every box and for each one known, copied by
+	 * the pacer. */
+	const struct reac_headamp_bank *headamps;
+	/* Where a cell the door accepts is kept past this node (reac_headamp_store.h), or NULL
+	 * for nowhere. It outlives the node, and the table above already holds what is in it. */
+	struct reac_headamp_store *headamp_store;
 	/* Clock discipline (#75), forwarded to the pacer. 0 = the pacer free-runs on
 	 * CLOCK_MONOTONIC and no reference is ever read; 1 = the best-reference ladder
 	 * disciplines the cadence. THE SHIPPED DEFAULT IS ON — REAC_CLOCK_FOLLOW_DEFAULT
@@ -112,6 +115,10 @@ struct reac_sink_cfg {
 	 * retired: a box on M grants a SLAVE and never announces, so what reaches its
 	 * outputs is an upstream at ITS width, unicast to it (DESIGN.md 0.5.6). */
 	struct reac_ring *upstream_ring;
+	/* Where the slave reads how much one graph cycle puts into that ring, in samples
+	 * (reac_slave.graph_quantum): it keeps the ring as short as that allows. Written by
+	 * the RT thread. NULL = nobody asks. */
+	_Atomic uint32_t *upstream_quantum;
 	/* WHAT THE BOX ANSWERED THE KNOCK WITH (#40, reac_knock_wire.h). A cold box answers
 	 * one complete scene transfer with its declaration, ONCE, and then waits for the
 	 * ENROLL of the master it reported to; the knock's master is not the pacer's, so the
@@ -220,6 +227,13 @@ int reac_sink_node_take_reopen_role(struct reac_sink_node *n);
  * — the node then answers with the decision core alone, which never claims a swap
  * happened. */
 struct reac_role_swap;
+/* THE BOX NAMES ITS NODE PAIR (trunk-VLAN spec §11): set the suffix the NEXT filter
+ * build uses, "reac-playback.<inst>". Pre: `inst` non-empty and shorter than 64 bytes.
+ * Post: 0, and the published node (if any) is untouched until the caller unpublishes
+ * and ensures again; -1 and nothing changed otherwise. reac.segment does not move: it
+ * stays the segment the cfg named at create. Main loop only. */
+int reac_sink_node_set_inst(struct reac_sink_node *n, const char *inst);
+
 void reac_sink_node_set_role_swap(struct reac_sink_node *n, struct reac_role_swap *swap);
 
 /* Wire the peer reac-capture node's SLOT (#208) so the sink's main-loop badge timer

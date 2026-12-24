@@ -9,7 +9,7 @@
 # and links against the system libpipewire-0.3 / libspa-0.2 (Fedora pipewire-devel).
 
 project('reac-pw', 'c',
-  version: '1.0.45',
+  version: '1.0.46',
   license : 'GPL-3.0-or-later',
   default_options : ['c_std=c11', 'warning_level=2', 'buildtype=debugoptimized'])
 
@@ -111,7 +111,9 @@ m_dep        = cc.find_library('m', required : false)
 # >=1.12.0 SINCE the hardware launch (reac-pw#98): reac_etf_qdisc_install_offload/_offloaded and
 # reac_pacer_launch_stamps_arm/reac_pacer_launch_stamps, and the pacer socket's SO_PRIORITY.
 # >=1.12.3 SINCE 1.0.45: libreac's soname is 1 for good, so the floor names the release.
-libreac_dep = dependency('libreac', version : '>=1.12.3', required : true)
+# >=1.13.0 SINCE 1.0.46: a head-amp command names its box (reac_pacer_headamp_set and
+# reac_headamp_pack take the MAC) and the pacer starts from a bank, one table for each box.
+libreac_dep = dependency('libreac', version : '>=1.13.0', required : true)
 
 # libreac-transport (2026-09-11-reac-transport-library): the sockets,
 # SCHED_FIFO pacer, RT threads, VLAN/topology scan, ring and segment lock that used to be
@@ -135,7 +137,7 @@ libreac_dep = dependency('libreac', version : '>=1.12.3', required : true)
 # this build allocates one.
 # >=1.10.0 SINCE 1.0.42: reac_etf_qdisc_stats_read's dump walker stops at the bytes recv() returned
 # (an unpadded last message no longer walks the stale buffer); the health line reads through it.
-libreac_transport_dep = dependency('libreac-transport', version : '>=1.12.3', required : true)
+libreac_transport_dep = dependency('libreac-transport', version : '>=1.13.0', required : true)
 
 # A sibling libreac checkout's transport/src — dev-only, for the one spot that needs the
 # door's actual SOURCE rather than its installed header (bench_hotpath's #include trick).
@@ -149,7 +151,7 @@ libreac_transport_srcdir = get_option('libreac_transport_srcdir')
 #     old checkout reports its own old version. `meson subprojects update`, or
 #     just remove subprojects/libreac and reconfigure.
 # The RPM (--wrap-mode=nofallback) has no fallback to take, so its floor is the
-# spec's BuildRequires: pkgconfig(libreac) >= 1.12.3 — keep the two in step.
+# spec's BuildRequires: pkgconfig(libreac) >= 1.13.0 — keep the two in step.
 # (That line said 0.5.0 while the spec said 0.6.0: the reminder to keep them in
 # step was itself out of step, which is why the number now appears in a comment
 # that is checked against the spec whenever either moves.)
@@ -181,6 +183,8 @@ reac_pw_src = [
   'src/reac_node_recover.c',
   'src/reac_headamp_prop.c',
   'src/reac_headamp_state.c',
+  'src/reac_headamp_saved.c',
+  'src/reac_headamp_store.c',
   'src/reac_rate_cfg.c',
   'src/reac_role_cfg.c',
   'src/reac_sink_format.c',
@@ -192,16 +196,23 @@ reac_pw_src = [
   'src/reac_knock_credit.c',
   'src/reac_box_row.c',
   'src/reac_node_caps.c',
+  'src/reac_box_inst.c',
   'src/reac_lat.c',
   'src/reac_gain.c',
   'src/reac_qdisc.c',
   'src/reac_launch_report.c',
   'src/reac_phc.c',
   'src/reac_link_alias.c',
+  'src/reac_nl.c',
   'src/reac_served_mark.c',
   'src/reac_link_budget.c',
   'src/reac_declared_vlan.c',
   'src/reac_segconf.c',
+  'src/reac_port_policy.c',
+  'src/reac_port_block.c',
+  'src/reac_port_guard.c',
+  'src/reac_port_ear.c',
+  'src/reac_port_table.c',
   'src/reac_roster.c',
   'src/reac_roster_node.c',
   'src/reac_own_macs.c',
@@ -284,13 +295,15 @@ rt_plane_objs_common = [
   'src/reac_knobs.c', 'src/reac_box_pin.c', 'src/reac_rx_bind.c', 'src/reac_watch.c',
   'src/reac_wake.c', 'src/reac_knock_wire.c', 'src/reac_link_owner.c',
   'src/reac_empty_master.c', 'src/reac_node_recover.c', 'src/reac_headamp_prop.c',
-  'src/reac_headamp_state.c', 'src/reac_rate_cfg.c', 'src/reac_role_cfg.c',
+  'src/reac_headamp_state.c', 'src/reac_headamp_saved.c', 'src/reac_headamp_store.c',
+  'src/reac_rate_cfg.c', 'src/reac_role_cfg.c',
   'src/reac_sink_format.c', 'src/reac_node_ensure.c', 'src/reac_node_graph.c',
   'src/reac_knock_credit.c', 'src/reac_box_row.c', 'src/reac_node_caps.c', 'src/reac_lat.c', 'src/reac_gain.c',
-  'src/reac_qdisc.c', 'src/reac_link_alias.c', 'src/reac_served_mark.c',
+  'src/reac_qdisc.c', 'src/reac_link_alias.c', 'src/reac_nl.c', 'src/reac_served_mark.c',
   'src/reac_link_budget.c', 'src/reac_declared_vlan.c', 'src/reac_segconf.c',
   'src/reac_roster.c', 'src/reac_roster_node.c', 'src/reac_launch_report.c', 'src/reac_phc.c',
   'src/reac_graph_driver.c',
+  'src/reac_box_inst.c',
 ]
 # Sanitized only on request (-Dsanitize_tests=true): the default build, and the package %check,
 # have no libasan/libubsan. The assertions on counters and samples hold either way.
@@ -318,6 +331,26 @@ foreach c : ['upstream-ring', 'pacer-ring']
   test('reac_sink_dropped_' + c, sink_dropped, args : [c], suite : 'rt-planes',
     env : ['ASAN_OPTIONS=detect_leaks=0', 'UBSAN_OPTIONS=halt_on_error=1'])
 endforeach
+# The level loop of a sink that feeds a slave's upstream ring, closed in virtual time: the
+# depth it steers by is that ring's, whatever the wire's rate is against the graph's.
+sink_upstream_level = executable('test_reac_sink_upstream_level',
+  ['tests/test_reac_sink_upstream_level.c', 'src/reac_source_node.c'] + rt_plane_objs_common,
+  include_directories : src_inc,
+  dependencies : rt_plane_deps)
+foreach ppm : ['0', '60', '-60']
+  test('reac_sink_upstream_level_' + ppm, sink_upstream_level, args : [ppm],
+    suite : 'rt-planes')
+endforeach
+# The head-amp door when one write carries more cells than the sender queues between two
+# frames. The real door (the test includes the sink node): a cell is asserted only when the
+# send table holds it, and a cell the command ring refused goes over at the next publish.
+headamp_door = executable('test_reac_headamp_door',
+  ['tests/test_reac_headamp_door.c', 'src/reac_source_node.c'] + rt_plane_objs_common,
+  include_directories : src_inc,
+  c_args : rt_plane_san, link_args : rt_plane_san,
+  dependencies : rt_plane_deps)
+test('reac_headamp_door', headamp_door, suite : 'rt-planes',
+  env : ['ASAN_OPTIONS=detect_leaks=0', 'UBSAN_OPTIONS=halt_on_error=1'])
 foreach c : rt_plane_cases
   test('reac_sink_rt_planes_' + c, sink_rt_planes, args : [c], suite : 'rt-planes',
     env : ['ASAN_OPTIONS=detect_leaks=0', 'UBSAN_OPTIONS=halt_on_error=1'])
@@ -380,7 +413,7 @@ import('pkgconfig').generate(
   description : 'reac-pw facts headers (head-amp property prefix and the protocol numbers)',
   version : meson.project_version(),
   subdirs : 'reac-pw',
-  requires : 'libreac >= 1.12.3',
+  requires : 'libreac >= 1.13.0',
   install_dir : get_option('datadir') / 'pkgconfig')
 
 # --- the devel package ships the headers a consumer pins (reac-pw#108) ------
@@ -527,12 +560,11 @@ test('reac_link_edge_observed',
 # than the hold changes nothing, a longer loss drops it, DELLINK drops at once.
 # The netlink half is fed kernel-shaped datagrams; the live arm dumps the real
 # host through the same parser (unprivileged).
-# BUILT FROM LIBREAC'S SOURCE, NOT LINKED TO THE PACKAGE (reac-pw#124): the test opens libreac
-# main's physical-NIC gate, which the installed package does not have. SKIPs without the
-# sibling checkout (../libreac or LIBREAC_SRCDIR); the suite job has it.
-test('reac_ifscan',
-  find_program('tests/ifscan-against-libreac-main.sh'),
-  args : [meson.current_source_dir()])
+ifscan_test = executable('test_reac_ifscan',
+  ['tests/test_reac_ifscan.c', ],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, libreac_transport_dep, m_dep])
+test('reac_ifscan', ifscan_test)
 
 # --- unit test: the trunk tag classifier and the per-parent VLAN table ---------
 # Nothing in src/ read a VLAN tag before 0.5.3, so this is the first gate on the
@@ -655,6 +687,34 @@ segconf_test = executable('test_reac_segconf',
   dependencies : [libreac_dep, libreac_transport_dep])
 test('reac_segconf', segconf_test)
 
+# --- unit test: what a master heard on a port does to the port (arbitration spec §2d) ----
+port_policy_test = executable('test_reac_port_policy',
+  ['tests/test_reac_port_policy.c', 'src/reac_port_policy.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep])
+test('reac_port_policy', port_policy_test)
+
+port_guard_test = executable('test_reac_port_guard',
+  ['tests/test_reac_port_guard.c', 'src/reac_port_guard.c', 'src/reac_port_policy.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep])
+test('reac_port_guard', port_guard_test)
+
+port_ear_test = executable('test_reac_port_ear',
+  ['tests/test_reac_port_ear.c', 'src/reac_port_ear.c', 'src/reac_own_macs.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, libreac_transport_dep])
+test('reac_port_ear', port_ear_test)
+
+# The table's decisions, with the kernel, the ear and the clock replaced at link time.
+port_table_test = executable('test_reac_port_table',
+  ['tests/test_reac_port_table.c', 'src/reac_port_table.c', 'src/reac_port_guard.c',
+   'src/reac_port_policy.c', 'src/reac_segconf.c', 'src/reac_declared_vlan.c',
+   'src/reac_knock_wire.c', 'src/reac_wake.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, libreac_transport_dep, pipewire_dep])
+test('reac_port_table', port_table_test)
+
 # --- unit test: the ROSTER's prop grammar and its DELTA ------------------------
 # The second amendment took the zero-port node off the graph and NAMED what it cost: an
 # empty segment has no row on the console at all. This node is that row, and the subject
@@ -717,6 +777,8 @@ qdisc_test = executable('test_reac_qdisc',
                '-Wl,--wrap=reac_etf_qdisc_remove',
                '-Wl,--wrap=reac_etf_qdisc_install_offload',
                '-Wl,--wrap=reac_etf_qdisc_offloaded',
+               '-Wl,--wrap=reac_pacer_launch_queue_stale',
+               '-Wl,--wrap=reac_pacer_launch_queue_renewed',
                '-Wl,--wrap=reac_qdisc_hw_capable',
                '-Wl,--wrap=if_nametoindex'],
   dependencies : [libreac_dep, libreac_transport_dep])
@@ -890,6 +952,14 @@ test('reac_box_0832_enrols',
   args : [reac_pw_exe, fake_box_path],
   timeout : 240)
 
+# --- whole-binary test: the node pair is named after the BOX (trunk spec §11) -------
+test('box_names_its_nodes',
+  find_program('tests/box-names-its-nodes.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [reac_pw_exe, fake_box_path],
+  timeout : 300)
+
 # --- whole-binary: a box with no outputs has no sink, and its door is reac-capture -----
 # msi 2026-10-08: an S-4000S-4000 (40 in / 0 out) stood beside a stereo Audio/Sink named
 # reac-playback, "REAC segment door (no box recognized yet)". Arm 1 (fake_box fr4000) reads
@@ -1017,6 +1087,26 @@ test('reac_tap_sends_nothing',
   args : [courtship_probe, tap_probe],
   timeout : 120)
 
+# --- THE WHOLE DAEMON: a port with a master on it sends nothing, from any program ---------
+#
+# Arbitration spec §2d, counted at the far end of a veth over start, link flap, restart and
+# replug, with a second sender on the port; and with the same sender once the port is released.
+test('reac_listener_port_sends_nothing',
+  find_program('tests/listener-port-sends-nothing.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [reac_pw_exe, courtship_probe, files('packaging/reac-pw-listener.sh')],
+  timeout : 420)
+
+# The root half on its own: the list, the drop and the mark over a replug, a release, a
+# removal and a damaged list.
+test('reac_listener_survives_a_replug',
+  find_program('tests/listener-survives-a-replug.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [files('packaging/reac-pw-listener.sh')],
+  timeout : 60)
+
 # --- REAL NETLINK: the link-owner classifier reads the netdev as it is (#46) --------------
 #
 # The desk's trunk parent carries the management address and every REAC VLAN, and the
@@ -1035,6 +1125,20 @@ test('reac_link_owner_reads_the_netdev',
   suite : 'netns',
   is_parallel : false,
   args : [link_owner_probe],
+  timeout : 60)
+
+# --- REAL NETLINK: the port's egress drop, counted at the far end (arbitration spec §2d) --
+port_block_probe = executable('port-block-probe',
+  ['tests/port_block_probe.c', 'src/reac_port_block.c', 'src/reac_nl.c',
+   'src/reac_link_owner.c'],
+  include_directories : src_inc,
+  install : false)
+
+test('reac_port_block_drops_every_sender',
+  find_program('tests/port-block-drops-every-sender.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [port_block_probe],
   timeout : 60)
 
 # --- whole-binary test: a vacant tap door frees its RX ring on teardown (audit M6) --------
@@ -1136,6 +1240,17 @@ test('reac_no_box_no_node',
   is_parallel : false,
   args : [reac_pw_exe, fake_box_path],
   timeout : 300)
+
+# --- whole-binary test: a port that is down costs no CPU (#138) ---------------------------
+#
+# A served box whose port goes down leaves sockets with ENETDOWN on them; the main loop turned
+# on them at 100 % of a core. The daemon's own CPU time is read in each state.
+test('reac_a_port_that_is_down_costs_nothing',
+  find_program('tests/a-port-that-is-down-costs-nothing.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [reac_pw_exe, fake_box_path],
+  timeout : 180)
 
 # --- whole-binary test: the pair and the roster OUTLIVE A PIPEWIRE RESTART ---------------
 #
@@ -1277,6 +1392,21 @@ test('reac_headamp_refusal_is_visible',
   args : [reac_pw_exe],
   timeout : 180)
 
+# --- whole-binary: the preamp values survive a restart of the daemon -------------------
+#
+# libreac's fake_box is the far end and the wire is what is read. Four parts, each a test:
+# the box is sent its values after a stop and after a crash; another box of the same model in
+# its place is sent none of them, live and after a restart; the configured table against the
+# stored one; files that must be refused, no state directory, and the knob that sends nothing.
+foreach part : ['restart', 'another-box', 'configured', 'refused']
+  test('reac_headamp_kept_' + part,
+    find_program('tests/headamp-kept-over-a-restart.sh'),
+    suite : 'netns',
+    is_parallel : false,
+    args : [reac_pw_exe, fake_box_path, part],
+    timeout : 180)
+endforeach
+
 # --- the namespace tests are a SUITE, and the rpm runs that suite one at a time -------
 #
 # A ratchet, not a rule anyone has to remember: a test that mints a veth pair and a private
@@ -1350,6 +1480,11 @@ test('reac_safe_enable_selects_one_user',
   find_program('tests/safe-enable-selects-one-user.sh'),
   args : [meson.current_source_dir() / 'packaging' / 'reac-pw-safe-enable.sh'],
   timeout : 30)
+
+# --- packaging: an upgrade that brings the Listener's root half also starts it ----------
+test('reac_listener_unit_enabled_on_upgrade',
+  find_program('tests/listener-unit-enabled-on-upgrade.sh'),
+  args : [files('packaging/reac-pw.spec')])
 
 # The NetworkManager drop-in is the union of reac-pw's `reac-pw:` interface aliases and of
 # nothing else. sysfs, /proc/sys, nmcli and ip are mocked: no NetworkManager, no root.
@@ -1602,6 +1737,16 @@ box_row_test = executable('test_reac_box_row',
   include_directories : src_inc,
   dependencies : [libreac_dep])
 test('reac_box_row', box_row_test)
+
+# --- unit test: the node pair is named after the BOX (trunk-VLAN spec §11) --------
+# The golden is the contract the console's own copy reads (openmixer
+# packages/core/src/reac-box-node-suffix.test.ts): one rendering for a registry name and
+# for the key, and the registry name only from a version-3 file.
+box_inst_test = executable('test_reac_box_inst',
+  ['tests/test_reac_box_inst.c', 'src/reac_box_inst.c'],
+  include_directories : src_inc,
+  dependencies : [spa_dep])
+test('reac_box_inst', box_inst_test)
 
 # --- unit test: a box no row names asks for its identity and publishes it ------
 # 2026-10-06: the S-4000S-4000 (40 in / 0 out) has only a reac-capture, and only
@@ -1883,6 +2028,23 @@ headamp_state_test = executable('test_reac_headamp_state',
   dependencies : [libreac_dep, libreac_transport_dep, threads_dep, m_dep, spa_dep])
 test('reac_headamp_state', headamp_state_test)
 
+# --- unit tests: the preamp values over a restart of the daemon ------------------
+# reac_headamp_saved: the text one segment's values are kept in (every text the daemon does
+# not write itself is refused, whole, with its reason) and who wins, stored or configured.
+# reac_headamp_store: the disk. When a write starts, that the main loop does not wait for a
+# disk that stops, and what a disk that fails, a file that is not ours and no directory do.
+headamp_saved_test = executable('test_reac_headamp_saved',
+  ['tests/test_reac_headamp_saved.c', 'src/reac_headamp_saved.c',
+   'src/reac_headamp_state.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, libreac_transport_dep, spa_dep])
+test('reac_headamp_saved', headamp_saved_test)
+headamp_store_test = executable('test_reac_headamp_store',
+  ['tests/test_reac_headamp_store.c', 'src/reac_headamp_store.c',
+   'src/reac_headamp_saved.c', 'src/reac_headamp_state.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, libreac_transport_dep, threads_dep, spa_dep])
+test('reac_headamp_store', headamp_store_test)
 # --- unit test: the enrolled box's omx.caps document, read back by spa_json --------
 # FreeREAC/reac-pw#27 (spec 2026-10-17-uniform-node-capabilities §4b, §8a step 3): the
 # console reads the box's preamps from this one property; every field is asserted by value.

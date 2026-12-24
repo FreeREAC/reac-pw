@@ -15,8 +15,8 @@
  *             keys that depend on each other. A text is cut at its first NUL.
  *
  * The expectations come from the grammar the header and the reader's comments document,
- * read here line by line on the harness's own copy (src/reac_segconf.h:4-37, 46-115,
- * 152-164, 227-229; src/reac_segconf.c:25-119, 269-303):
+ * read here line by line on the harness's own copy (src/reac_segconf.h:4-37, 47-116,
+ * 166-180, 243-245; src/reac_segconf.c:25-119, 288-358):
  *   - `[trunk <parent>]` opens a trunk section (reac-pw#99; src/reac_segconf.h, THE TRUNK'S
  *     VLANS): a name of 1..10 bytes of a netdev's alphabet (`<parent>.<vid>` must fit), past
  *     REAC_SEGCONF_TRUNKS (8) trunks refused and counted as overflow, repeated in one file
@@ -33,6 +33,11 @@
  *     name of IFNAMSIZ bytes or more, or past REAC_SEGCONF_MAX segments is refused and
  *     ends the section; a header repeated in one file is refused and merged, across
  *     files it is an override;
+ *   - `[port <nic>]` opens a port section (src/reac_segconf.h, ONE PHYSICAL PORT): a name of
+ *     1..15 bytes that is not itself a `<parent>.<vid>`, past REAC_SEGCONF_PORTS (16) ports
+ *     refused, repeated in one file refused and merged; its one key `listener` is yes|true|1
+ *     or no|false|0, any other key or value refused; the last file to say it wins and is
+ *     named; a port no file gave a `listener` is `auto`;
  *   - `key = value`, the value without one pair of matching quotes, inside a section:
  *     role (auto|master|slave|tap|box, in any case), model (a token of the box-model
  *     table, in any case, folded), ignore (yes|true|1 or no|false|0, in any case for the
@@ -52,6 +57,8 @@
  *     the cross-key rules;
  *   - each answer names the file that gave it;
  *   - every refusal is counted and the first ones kept, each with its address;
+ *   - the ports are the names the [port] sections opened, in order, each with the setting its
+ *     last file gave it, and no other name has one;
  *   - a name no section opened, longer, shorter or in another case, has no answer;
  *   - and the declared VLANs are those of the segments, each once, within the table. */
 #include <stddef.h>
@@ -66,13 +73,13 @@
 #include "catalogue.h"
 #include "fuzz.h"
 
-/* contract: src/reac_segconf.h:49 (32 segments), :53-54 (8 refusals kept, 200 bytes), :79
- * (a file label of 96 bytes), :59 (the hand-written file) */
+/* contract: src/reac_segconf.h:52 (32 segments), :56-57 (8 refusals kept, 200 bytes), :82
+ * (a file label of 96 bytes), :62 (the hand-written file) */
 #define SEGS_MAX      32
 #define KEPT_MAX      8
 #define LABEL_LEN     96
 #define BASE_FILE     "reac-pw.conf"
-/* contract: src/reac_segconf.c:211 (a line buffer of 512 bytes: 511 and a NUL) */
+/* contract: src/reac_segconf.c:229 (a line buffer of 512 bytes: 511 and a NUL) */
 #define LINE_MAX_     512
 /* contract: linux/if.h IFNAMSIZ (16) */
 #define NAME_LEN      16
@@ -86,6 +93,8 @@
  * REAC_TOPO_MAX_VLANS, 16), reac_topo.h:80-81 */
 #define TRUNKS_MAX    8
 #define TRUNK_VIDS    16
+/* contract: src/reac_segconf.h (REAC_SEGCONF_PORTS, 16) */
+#define PORTS_MAX     16
 
 /* ---- the harness's reading of the grammar --------------------------------------------- */
 
@@ -106,12 +115,28 @@ struct mtrunk {
 	int gen;
 };
 
+struct mport {
+	char name[NAME_LEN];
+	int listener, set;
+	char file[LABEL_LEN];
+	int gen;
+};
+
+/* The section the lines being read belong to: one of the three, or none. */
+struct msect {
+	struct mseg *seg;
+	struct mtrunk *trunk;
+	struct mport *port;
+};
+
 struct mconf {
 	struct mseg seg[SEGS_MAX];
 	int n;
 	struct mtrunk trunk[TRUNKS_MAX];
 	int n_trunks;
 	unsigned trunks_overflow;
+	struct mport port[PORTS_MAX];
+	int n_ports;
 	unsigned overflow, refused;
 	char kept[KEPT_MAX][LABEL_LEN + 16];   /* the address each kept refusal starts with */
 	int n_kept;
@@ -198,12 +223,85 @@ static struct mtrunk *m_find_trunk(struct mconf *c, const char *name, size_t n)
 	return NULL;
 }
 
-/* One header line [s, e), '[' first: the segment it opens, or NULL; a trunk section is
- * handed back in *curt. Every header line closes the section before it, refused or not. */
-static struct mseg *m_header(struct mconf *c, const char *s, const char *e, int line,
-                             struct mtrunk **curt)
+struct mvlan {
+	char parent[NAME_LEN];
+	unsigned vid;
+};
+
+/* `<parent>.<vid>`: the last '.', digits after it from 1 to 4094, and a parent of the
+ * characters a netdev name the daemon hands to rtnetlink may hold.
+ * contract: src/reac_declared_vlan.h:26-33 (split at the LAST dot; the tail digits or not a
+ * VID), src/reac_declared_vlan.c:16-19 (letters, digits, '.', '-', ':' and '_') */
+static int m_split(const char *name, struct mvlan *v)
 {
-	*curt = NULL;
+	const char *dot = strrchr(name, '.');
+	if (!dot || dot == name || !dot[1])
+		return 0;
+	unsigned long vid = 0;
+	for (const char *q = dot + 1; *q; q++) {
+		if (*q < '0' || *q > '9')
+			return 0;
+		vid = vid * 10 + (unsigned long)(*q - '0');
+		if (vid > 4094)
+			return 0;
+	}
+	if (vid < 1)
+		return 0;
+	size_t pn = (size_t)(dot - name);
+	for (size_t i = 0; i < pn; i++) {
+		char ch = name[i];
+		int ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+		         ch == '.' || ch == '-' || ch == ':' || ch == '_';
+		if (!ok)
+			return 0;
+	}
+	memcpy(v->parent, name, pn);
+	v->parent[pn] = '\0';
+	v->vid = (unsigned)vid;
+	return 1;
+}
+
+static struct mport *m_find_port(struct mconf *c, const char *name, size_t n)
+{
+	for (int i = 0; i < c->n_ports; i++)
+		if (strlen(c->port[i].name) == n && memcmp(c->port[i].name, name, n) == 0)
+			return &c->port[i];
+	return NULL;
+}
+
+/* The port section a header naming [nm, nm + n) opens, or NULL. */
+static struct mport *m_port_header(struct mconf *c, const char *nm, size_t n, int line)
+{
+	char name[NAME_LEN] = "";
+	struct mvlan v;
+	if (n > 0 && n < NAME_LEN)
+		memcpy(name, nm, n);
+	if (!name[0] || m_split(name, &v)) {
+		m_refuse(c, line);   /* nameless, no interface's length, or a VLAN and not a port */
+		return NULL;
+	}
+	struct mport *p = m_find_port(c, nm, n);
+	if (!p) {
+		if (c->n_ports >= PORTS_MAX) {
+			m_refuse(c, line);
+			return NULL;
+		}
+		p = &c->port[c->n_ports++];
+		memset(p, 0, sizeof *p);
+		memcpy(p->name, name, sizeof p->name);
+	} else if (p->gen == c->gen) {
+		m_refuse(c, line);   /* repeated in this file: merged */
+	}
+	p->gen = c->gen;
+	return p;
+}
+
+/* One header line [s, e), '[' first: the segment it opens, or NULL; a trunk or a port section
+ * is handed back in *cur. Every header line closes the section before it, refused or not. */
+static struct mseg *m_header(struct mconf *c, const char *s, const char *e, int line,
+                             struct msect *cur)
+{
+	*cur = (struct msect){ 0 };
 	const char *close = memchr(s, ']', (size_t)(e - s));
 	if (!close || close + 1 != e) {
 		m_refuse(c, line);   /* not closed, or text after the ']' */
@@ -233,7 +331,13 @@ static struct mseg *m_header(struct mconf *c, const char *s, const char *e, int 
 			m_refuse(c, line);   /* repeated in this file: merged */
 		}
 		t->gen = c->gen;
-		*curt = t;
+		cur->trunk = t;
+		return NULL;
+	}
+	if (be - b >= 4 && ieq(b, 4, "port") && (be - b == 4 || b[4] == ' ' || b[4] == '\t')) {
+		const char *nm = b + 4, *ne = be;
+		strip(&nm, &ne);
+		cur->port = m_port_header(c, nm, (size_t)(ne - nm), line);
 		return NULL;
 	}
 	if (be - b < 8 || !ieq(b, 7, "segment") || (b[7] != ' ' && b[7] != '\t')) {
@@ -301,12 +405,24 @@ static int m_vids(const char *v, size_t vn, unsigned *out)
 	return n > 0 ? n : -1;
 }
 
-/* One `key = value` line [s, e) of section g, or of trunk section t. */
-static void m_key(struct mconf *c, struct mseg *g, struct mtrunk *t, const char *s, const char *e,
-                  int line)
+/* yes|true|1 is 1, no|false|0 is 0, the words in any case; anything else is -1. */
+static int m_bool(const char *v, size_t vn)
 {
+	if (ieq(v, vn, "yes") || ieq(v, vn, "true") || (vn == 1 && *v == '1'))
+		return 1;
+	if (ieq(v, vn, "no") || ieq(v, vn, "false") || (vn == 1 && *v == '0'))
+		return 0;
+	return -1;
+}
+
+/* One `key = value` line [s, e) of the section `cur`. */
+static void m_key(struct mconf *c, const struct msect *cur, const char *s, const char *e, int line)
+{
+	struct mseg *g = cur->seg;
+	struct mtrunk *t = cur->trunk;
+	struct mport *p = cur->port;
 	const char *eq = memchr(s, '=', (size_t)(e - s));
-	if (!eq || (!g && !t)) {
+	if (!eq || (!g && !t && !p)) {
 		m_refuse(c, line);
 		return;
 	}
@@ -330,6 +446,17 @@ static void m_key(struct mconf *c, struct mseg *g, struct mtrunk *t, const char 
 		t->n = nv;
 		t->vlans_set = 1;
 		snprintf(t->vlans_file, sizeof t->vlans_file, "%s", c->reading);
+		return;
+	}
+	if (p) {
+		int b = ieq(k, kn, "listener") ? m_bool(v, vn) : -1;
+		if (b < 0) {
+			m_refuse(c, line);   /* another key, or not yes|no */
+			return;
+		}
+		p->listener = b;
+		p->set = 1;
+		snprintf(p->file, sizeof p->file, "%s", c->reading);
 		return;
 	}
 	if (ieq(k, kn, "role")) {
@@ -356,12 +483,8 @@ static void m_key(struct mconf *c, struct mseg *g, struct mtrunk *t, const char 
 		memcpy(g->model, low, ln + 1);
 		g->model_set = 1;
 	} else if (ieq(k, kn, "ignore")) {
-		int b;
-		if (ieq(v, vn, "yes") || ieq(v, vn, "true") || (vn == 1 && *v == '1'))
-			b = 1;
-		else if (ieq(v, vn, "no") || ieq(v, vn, "false") || (vn == 1 && *v == '0'))
-			b = 0;
-		else {
+		int b = m_bool(v, vn);
+		if (b < 0) {
 			m_refuse(c, line);
 			return;
 		}
@@ -377,8 +500,7 @@ static void m_file(struct mconf *c, const char *text, const char *label)
 {
 	snprintf(c->reading, sizeof c->reading, "%s", label ? label : BASE_FILE);
 	c->gen++;
-	struct mseg *cur = NULL;
-	struct mtrunk *curt = NULL;
+	struct msect cur = { 0 };
 	int line = 0;
 	const char *p = text;
 	while (*p) {
@@ -391,7 +513,7 @@ static void m_file(struct mconf *c, const char *text, const char *label)
 			while (f < e && blank(*f))
 				f++;
 			if (f < e && *f == '[')
-				cur = NULL, curt = NULL;
+				cur = (struct msect){ 0 };
 			m_refuse(c, line);
 			continue;
 		}
@@ -404,9 +526,9 @@ static void m_file(struct mconf *c, const char *text, const char *label)
 		if (s == e)
 			continue;
 		if (*s == '[')
-			cur = m_header(c, s, e, line, &curt);
+			cur.seg = m_header(c, s, e, line, &cur);
 		else
-			m_key(c, cur, curt, s, e, line);
+			m_key(c, &cur, s, e, line);
 	}
 }
 
@@ -431,44 +553,6 @@ static void m_cross(struct mconf *c)
 }
 
 /* ---- the declared VLANs ------------------------------------------------------------------ */
-
-struct mvlan {
-	char parent[NAME_LEN];
-	unsigned vid;
-};
-
-/* `<parent>.<vid>`: the last '.', digits after it from 1 to 4094, and a parent of the
- * characters a netdev name the daemon hands to rtnetlink may hold.
- * contract: src/reac_declared_vlan.h:26-33 (split at the LAST dot; the tail digits or not a
- * VID), src/reac_declared_vlan.c:16-19 (letters, digits, '.', '-', ':' and '_') */
-static int m_split(const char *name, struct mvlan *v)
-{
-	const char *dot = strrchr(name, '.');
-	if (!dot || dot == name || !dot[1])
-		return 0;
-	unsigned long vid = 0;
-	for (const char *q = dot + 1; *q; q++) {
-		if (*q < '0' || *q > '9')
-			return 0;
-		vid = vid * 10 + (unsigned long)(*q - '0');
-		if (vid > 4094)
-			return 0;
-	}
-	if (vid < 1)
-		return 0;
-	size_t pn = (size_t)(dot - name);
-	for (size_t i = 0; i < pn; i++) {
-		char ch = name[i];
-		int ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
-		         ch == '.' || ch == '-' || ch == ':' || ch == '_';
-		if (!ok)
-			return 0;
-	}
-	memcpy(v->parent, name, pn);
-	v->parent[pn] = '\0';
-	v->vid = (unsigned)vid;
-	return 1;
-}
 
 /* What reac_segconf_declared owes a table of `cap` holding `n` entries. */
 static int m_declared(const struct mconf *c, struct mvlan *tab, int cap, int *n)
@@ -561,20 +645,20 @@ static FUZZ_NOINLINE void check_segments(const struct reac_segconf *c, const str
 {
 	/* The segments are the names the sections opened, each once, in the order first
 	 * opened; a section past the bound is counted as overflow and opens nothing.
-	 * contract: src/reac_segconf.h:46-49, 85-89, src/reac_segconf.c:102-119, 155-157
+	 * contract: src/reac_segconf.h:47-50, 86-90, src/reac_segconf.c:102-119, 172-174
 	 * mutant: src/reac_segconf.c:107 `strcmp(c->seg[i].name, name) == 0` -> `strcasecmp(c->seg[i].name, name) == 0`
 	 * input: names-differ-in-case
 	 * mutant: src/reac_segconf.c:110 `c->overflow++;` -> ``
 	 * input: thirty-three-segments
-	 * mutant: src/reac_segconf.c:284 `strncasecmp(body, "segment", 7)` -> `strncmp(body, "segment", 7)`
+	 * mutant: src/reac_segconf.c:339 `strncasecmp(body, "segment", 7)` -> `strncmp(body, "segment", 7)`
 	 * input: keyword-in-capitals
-	 * mutant: src/reac_segconf.c:285 `body[7] != ' ' && body[7] != '\t'` -> `body[7] != ' '`
+	 * mutant: src/reac_segconf.c:340 `body[7] != ' ' && body[7] != '\t'` -> `body[7] != ' '`
 	 * input: tab-after-keyword
-	 * mutant: src/reac_segconf.c:239 `if (close[1])` -> `if (0)`
+	 * mutant: src/reac_segconf.c:258 `if (close[1])` -> `if (0)`
 	 * input: text-after-header
-	 * mutant: src/reac_segconf.c:416 `return c->n;` -> `return 0;`
+	 * mutant: src/reac_segconf.c:486 `return c->n;` -> `return 0;`
 	 * input: operator-file
-	 * mutant: src/reac_segconf.c:459 `return n;` -> `return 0;`
+	 * mutant: src/reac_segconf.c:529 `return n;` -> `return 0;`
 	 * input: operator-file */
 	if (!segments_are(c, m) || !returned)
 		abort();
@@ -585,22 +669,22 @@ static FUZZ_NOINLINE void check_role(int got_set, enum reac_role_intent got,
 {
 	/* A segment's role is the last one its files pinned, a value of the vocabulary in any
 	 * case and without its quotes; a box that names no model falls back to no pin.
-	 * contract: src/reac_segconf.h:203-208, src/reac_segconf.c:271-316
-	 * mutant: src/reac_segconf.c:364 `(char)(*q - 'A' + 'a')` -> `*q`
+	 * contract: src/reac_segconf.h:219-224, src/reac_segconf.c:290-371
+	 * mutant: src/reac_segconf.c:434 `(char)(*q - 'A' + 'a')` -> `*q`
 	 * input: role-in-capitals
-	 * mutant: src/reac_segconf.c:371 `cur->role = i;` -> `cur->role = REAC_ROLE_INTENT_MASTER;`
+	 * mutant: src/reac_segconf.c:441 `cur->role = i;` -> `cur->role = REAC_ROLE_INTENT_MASTER;`
 	 * input: operator-file
-	 * mutant: src/reac_segconf.c:449 `s->role_set = 0;` -> ``
+	 * mutant: src/reac_segconf.c:519 `s->role_set = 0;` -> ``
 	 * input: box-without-model
-	 * mutant: src/reac_segconf.c:435 `s->role == REAC_ROLE_INTENT_BOX` -> `1`
+	 * mutant: src/reac_segconf.c:505 `s->role == REAC_ROLE_INTENT_BOX` -> `1`
 	 * input: operator-file
-	 * mutant: src/reac_segconf.c:327 `unquote(trim(eq + 1))` -> `trim(eq + 1)`
+	 * mutant: src/reac_segconf.c:382 `unquote(trim(eq + 1))` -> `trim(eq + 1)`
 	 * input: operator-file
-	 * mutant: src/reac_segconf.c:215 `cur = NULL;` -> ``
+	 * mutant: src/reac_segconf.c:233 `cur = NULL;` -> ``
 	 * input: long-header-line
-	 * mutant: src/reac_segconf.c:295 `strlen(name) >= IFNAMSIZ` -> `strlen(name) > IFNAMSIZ`
+	 * mutant: src/reac_segconf.c:350 `strlen(name) >= IFNAMSIZ` -> `strlen(name) > IFNAMSIZ`
 	 * input: name-sixteen
-	 * mutant: src/reac_segconf.c:382 `(char)(*q - 'A' + 'a')` -> `*q`
+	 * mutant: src/reac_segconf.c:452 `(char)(*q - 'A' + 'a')` -> `*q`
 	 * input: model-in-capitals */
 	if (got_set != want->role_set || (got_set && got != want->role))
 		abort();
@@ -610,10 +694,10 @@ static FUZZ_NOINLINE void check_model(const char *got, const struct mseg *want)
 {
 	/* A segment's model is a token of the box-model table, folded to lower case, and
 	 * only on a segment whose role is box; on any other role it is dropped.
-	 * contract: src/reac_segconf.h:92-101, 221-225
-	 * mutant: src/reac_segconf.c:436 `s->model_set && !is_box` -> `0`
+	 * contract: src/reac_segconf.h:93-102, 237-241
+	 * mutant: src/reac_segconf.c:506 `s->model_set && !is_box` -> `0`
 	 * input: model-on-a-tap
-	 * mutant: src/reac_segconf.c:395 `"%s", low` -> `"%s", val`
+	 * mutant: src/reac_segconf.c:465 `"%s", low` -> `"%s", val`
 	 * input: model-in-capitals */
 	if (!same_text(got, want->model_set ? want->model : NULL))
 		abort();
@@ -623,12 +707,12 @@ static FUZZ_NOINLINE void check_ignore(int got, const struct mseg *want)
 {
 	/* A segment is switched off when the last file to say `ignore` said yes, true or 1,
 	 * and on when it said no, false or 0.
-	 * contract: src/reac_segconf.h:89, 199-201
+	 * contract: src/reac_segconf.h:90, 215-217
 	 * mutant: src/reac_segconf.c:90 `!strcmp(v, "1")` -> `!strcmp(v, "0")`
 	 * input: ignore-words
-	 * mutant: src/reac_segconf.c:405 `cur->ignore = b;` -> `cur->ignore = 1;`
+	 * mutant: src/reac_segconf.c:475 `cur->ignore = b;` -> `cur->ignore = 1;`
 	 * input: ignore-words
-	 * mutant: src/reac_segconf.c:658 `s && s->ignore` -> `s != NULL`
+	 * mutant: src/reac_segconf.c:728 `s && s->ignore` -> `s != NULL`
 	 * input: ignore-words */
 	if (got != want->ignore)
 		abort();
@@ -639,12 +723,12 @@ static FUZZ_NOINLINE void check_provenance(const char *role_file, const char *ig
 {
 	/* Each answer names the file that gave it, per key: the hand-written file or the
 	 * drop-in, and nothing when no file said that key.
-	 * contract: src/reac_segconf.h:108-113, 210-219
-	 * mutant: src/reac_segconf.c:373 `c->reading` -> `REAC_SEGCONF_FILE`
+	 * contract: src/reac_segconf.h:109-114, 226-235
+	 * mutant: src/reac_segconf.c:443 `c->reading` -> `REAC_SEGCONF_FILE`
 	 * input: dropin-overrides
-	 * mutant: src/reac_segconf.c:407 `c->reading` -> `REAC_SEGCONF_FILE`
+	 * mutant: src/reac_segconf.c:477 `c->reading` -> `REAC_SEGCONF_FILE`
 	 * input: dropin-overrides
-	 * mutant: src/reac_segconf.c:190 `label ? label : REAC_SEGCONF_FILE` -> `REAC_SEGCONF_FILE`
+	 * mutant: src/reac_segconf.c:207 `label ? label : REAC_SEGCONF_FILE` -> `REAC_SEGCONF_FILE`
 	 * input: dropin-overrides */
 	if (!same_text(role_file, want->role_set ? want->role_file : NULL) ||
 	    !same_text(ignore_file, want->ignore_set ? want->ignore_file : NULL))
@@ -655,10 +739,10 @@ static FUZZ_NOINLINE void check_refusals(const struct reac_segconf *c, const str
 {
 	/* Every line the grammar cannot use is refused and counted, and the first ones are
 	 * kept.
-	 * contract: src/reac_segconf.h:30-34, 51-54, 132-134
+	 * contract: src/reac_segconf.h:30-34, 52-55, 133-135
 	 * mutant: src/reac_segconf.c:32 `c->refused++;` -> ``
 	 * input: refusals-many
-	 * mutant: src/reac_segconf.c:311 `!is_new && cur->seen_gen == c->gen` -> `0`
+	 * mutant: src/reac_segconf.c:366 `!is_new && cur->seen_gen == c->gen` -> `0`
 	 * input: header-twice-in-one-file
 	 * mutant: src/reac_segconf.c:33 `c->n_refusals >= REAC_SEGCONF_REFUSALS` -> `c->n_refusals >= REAC_SEGCONF_REFUSALS - 1`
 	 * input: refusals-many */
@@ -684,13 +768,13 @@ static FUZZ_NOINLINE void check_absent(const struct reac_segconf *c, const char 
 	/* A name no section opened has no entry and no answer: the whole name is compared,
 	 * byte for byte, so neither a longer name, nor a prefix, nor the same letters in
 	 * another case, nor the empty name finds a segment.
-	 * contract: src/reac_segconf.h:194-197 (the entry for `name`, or NULL; compared case
+	 * contract: src/reac_segconf.h:210-213 (the entry for `name`, or NULL; compared case
 	 * sensitively)
-	 * mutant: src/reac_segconf.c:650 `strcmp(c->seg[i].name, name) == 0` -> `strncmp(c->seg[i].name, name, 4) == 0`
+	 * mutant: src/reac_segconf.c:720 `strcmp(c->seg[i].name, name) == 0` -> `strncmp(c->seg[i].name, name, 4) == 0`
 	 * input: absent-probes
-	 * mutant: src/reac_segconf.c:650 `strcmp(c->seg[i].name, name) == 0` -> `strncmp(c->seg[i].name, name, strlen(name)) == 0`
+	 * mutant: src/reac_segconf.c:720 `strcmp(c->seg[i].name, name) == 0` -> `strncmp(c->seg[i].name, name, strlen(name)) == 0`
 	 * input: absent-probes
-	 * mutant: src/reac_segconf.c:650 `strcmp(c->seg[i].name, name) == 0` -> `strcasecmp(c->seg[i].name, name) == 0`
+	 * mutant: src/reac_segconf.c:720 `strcmp(c->seg[i].name, name) == 0` -> `strcasecmp(c->seg[i].name, name) == 0`
 	 * input: absent-probes */
 	if (reac_segconf_find(c, name) || reac_segconf_role(c, name, NULL) ||
 	    reac_segconf_ignored(c, name) || reac_segconf_model(c, name))
@@ -710,7 +794,7 @@ static FUZZ_NOINLINE void check_declared(int got, int want, const struct reac_de
 	/* The declared VLANs are the segments named `<parent>.<vid>` that are not switched
 	 * off, each (parent, vid) once, added after what the table held; a full table stops
 	 * the declaration at -1, and nothing is written past it.
-	 * contract: src/reac_segconf.h:231-238, src/reac_declared_vlan.h:26-38
+	 * contract: src/reac_segconf.h:247-254, src/reac_declared_vlan.h:26-38
 	 * mutant: src/reac_declared_vlan.c:46 `v > 4094` -> `v > 4095`
 	 * input: vlans
 	 * mutant: src/reac_declared_vlan.c:43 `!isdigit((unsigned char)*p)` -> `!isalnum((unsigned char)*p)`
@@ -719,7 +803,7 @@ static FUZZ_NOINLINE void check_declared(int got, int want, const struct reac_de
 	 * input: vlans
 	 * mutant: src/reac_declared_vlan.c:73 `*n >= max` -> `*n > max`
 	 * input: vlans-full
-	 * mutant: src/reac_segconf.c:696 `if (c->seg[i].ignore)` -> `if (0)`
+	 * mutant: src/reac_segconf.c:766 `if (c->seg[i].ignore)` -> `if (0)`
 	 * input: vlans
 	 * mutant: src/reac_declared_vlan.c:58 `!name_ok(parent)` -> `0`
 	 * input: vlans */
@@ -742,9 +826,9 @@ static FUZZ_NOINLINE void check_trunks(const struct reac_segconf *c, const struc
 	 * input: trunk-headers
 	 * mutant: src/reac_segconf.c:130 `c->trunks_overflow++;` -> ``
 	 * input: trunk-nine
-	 * mutant: src/reac_segconf.c:257 `strlen(name) + 5 >= IFNAMSIZ` -> `strlen(name) + 4 >= IFNAMSIZ`
+	 * mutant: src/reac_segconf.c:276 `strlen(name) + 5 >= IFNAMSIZ` -> `strlen(name) + 4 >= IFNAMSIZ`
 	 * input: trunk-headers
-	 * mutant: src/reac_segconf.c:263 `!reac_declared_vlan_parent_ok(name)` -> `0`
+	 * mutant: src/reac_segconf.c:282 `!reac_declared_vlan_parent_ok(name)` -> `0`
 	 * input: trunk-headers */
 	if (!same)
 		abort();
@@ -763,17 +847,17 @@ static FUZZ_NOINLINE void check_trunk_list(const struct reac_segconf_trunk *got,
 	 * not 1..4 digits, one listed twice, or more than sixteen, gives nothing.
 	 * contract: src/reac_segconf.h (struct reac_segconf_trunk), src/reac_segconf.c (parse_vids,
 	 * the `vlans` key)
-	 * mutant: src/reac_segconf.c:165 `v > 4094` -> `v > 4095`
+	 * mutant: src/reac_segconf.c:182 `v > 4094` -> `v > 4095`
 	 * input: trunk-ids
-	 * mutant: src/reac_segconf.c:170 `out[i] == (uint16_t)v` -> `0`
+	 * mutant: src/reac_segconf.c:187 `out[i] == (uint16_t)v` -> `0`
 	 * input: trunk-ids
-	 * mutant: src/reac_segconf.c:174 `n >= REAC_SEGCONF_TRUNK_VIDS` -> `n > REAC_SEGCONF_TRUNK_VIDS`
+	 * mutant: src/reac_segconf.c:191 `n >= REAC_SEGCONF_TRUNK_VIDS` -> `n > REAC_SEGCONF_TRUNK_VIDS`
 	 * input: trunk-ids
-	 * mutant: src/reac_segconf.c:158 `len > 0 && len <= 4` -> `len > 0`
+	 * mutant: src/reac_segconf.c:175 `len > 0 && len <= 4` -> `len > 0`
 	 * input: trunk-ids
-	 * mutant: src/reac_segconf.c:345 `curt->n = nv;` -> `curt->n = 1;`
+	 * mutant: src/reac_segconf.c:400 `curt->n = nv;` -> `curt->n = 1;`
 	 * input: trunk-list
-	 * mutant: src/reac_segconf.c:347 `"%s", c->reading` -> `"%s", REAC_SEGCONF_FILE`
+	 * mutant: src/reac_segconf.c:402 `"%s", c->reading` -> `"%s", REAC_SEGCONF_FILE`
 	 * input: trunk-overrides */
 	if (!same)
 		abort();
@@ -783,9 +867,64 @@ static FUZZ_NOINLINE void check_trunk_absent(const struct reac_segconf *c, const
 {
 	/* A name no [trunk] section opened has no trunk: compared whole, byte for byte.
 	 * contract: src/reac_segconf.h (reac_segconf_trunk_find: the section, or NULL)
-	 * mutant: src/reac_segconf.c:716 `strcmp(c->trunk[i].parent, parent) == 0` -> `strncmp(c->trunk[i].parent, parent, 3) == 0`
+	 * mutant: src/reac_segconf.c:786 `strcmp(c->trunk[i].parent, parent) == 0` -> `strncmp(c->trunk[i].parent, parent, 3) == 0`
 	 * input: trunk-headers */
 	if (reac_segconf_trunk_find(c, name))
+		abort();
+}
+
+static FUZZ_NOINLINE void check_ports(const struct reac_segconf *c, const struct mconf *m)
+{
+	int same = c->n_ports == m->n_ports;
+	for (int i = 0; same && i < m->n_ports; i++)
+		same = strcmp(c->port[i].name, m->port[i].name) == 0;
+	/* The ports are the names the [port] sections opened, each once, in the order first
+	 * opened, compared byte for byte; a section past the bound opens nothing, and neither
+	 * does a name of IFNAMSIZ bytes or a VLAN's.
+	 * contract: src/reac_segconf.h (ONE PHYSICAL PORT; REAC_SEGCONF_PORTS), src/reac_segconf.c
+	 * (port_get, the [port] branch of reac_segconf_parse_file)
+	 * mutant: src/reac_segconf.c:146 `(strcmp(c->port[i].name, name) == 0)` -> `(strcasecmp(c->port[i].name, name) == 0)`
+	 * input: port-headers
+	 * mutant: src/reac_segconf.c:148 `c->n_ports >= REAC_SEGCONF_PORTS` -> `c->n_ports >= REAC_SEGCONF_PORTS - 1`
+	 * input: port-seventeen
+	 * mutant: src/reac_segconf.c:302 `strncasecmp(body, "port", 4)` -> `strncmp(body, "port", 4)`
+	 * input: port-headers
+	 * mutant: src/reac_segconf.c:318 `reac_declared_vlan_split(name, parent, sizeof parent, &vid)` -> `0`
+	 * input: port-headers */
+	if (!same)
+		abort();
+}
+
+static FUZZ_NOINLINE void check_port_setting(const struct reac_segconf_port *got,
+                                             enum reac_port_setting setting,
+                                             const struct mport *want)
+{
+	enum reac_port_setting w = !want->set ? REAC_PORT_AUTO
+	                         : want->listener ? REAC_PORT_LISTENER : REAC_PORT_FREE;
+	/* A port's setting is the last `listener` its files gave it, a Listener for yes and
+	 * free for no, with the file that gave it; `auto` when no file said the key.
+	 * contract: src/reac_segconf.h (struct reac_segconf_port, reac_segconf_port_setting)
+	 * mutant: src/reac_segconf.c:415 `curp->listener = b;` -> `curp->listener = 1;`
+	 * input: port-list
+	 * mutant: src/reac_segconf.c:416 `curp->listener_set = 1;` -> ``
+	 * input: port-list
+	 * mutant: src/reac_segconf.c:819 `REAC_PORT_LISTENER : REAC_PORT_FREE` -> `REAC_PORT_LISTENER : REAC_PORT_AUTO`
+	 * input: port-list
+	 * mutant: src/reac_segconf.c:417 `c->reading` -> `REAC_SEGCONF_FILE`
+	 * input: port-overrides */
+	if (setting != w || (want->set && strcmp(got->file, want->file) != 0))
+		abort();
+}
+
+static FUZZ_NOINLINE void check_port_absent(const struct reac_segconf *c, const char *name)
+{
+	/* A name no [port] section opened is `auto`: compared whole, byte for byte.
+	 * contract: src/reac_segconf.h (reac_segconf_port_setting: `auto` when no file says)
+	 * mutant: src/reac_segconf.c:818 `strcmp(c->port[i].name, name) == 0` -> `strncmp(c->port[i].name, name, strlen(c->port[i].name)) == 0`
+	 * input: port-list
+	 * mutant: src/reac_segconf.c:818 `strcmp(c->port[i].name, name) == 0` -> `strcasecmp(c->port[i].name, name) == 0`
+	 * input: port-list */
+	if (reac_segconf_port_setting(c, name) != REAC_PORT_AUTO)
 		abort();
 }
 
@@ -796,9 +935,9 @@ static FUZZ_NOINLINE void check_trunk_vlans(int got, int want, const struct reac
 	 * (parent, vid) once, less the ones a [segment] switched off, added after what the
 	 * table held; a full table stops at -1 and nothing is written past it.
 	 * contract: src/reac_segconf.h (reac_segconf_trunk_vlans)
-	 * mutant: src/reac_segconf.c:734 `if (reac_segconf_ignored(c, name))` -> `if (0)`
+	 * mutant: src/reac_segconf.c:804 `if (reac_segconf_ignored(c, name))` -> `if (0)`
 	 * input: trunk-list
-	 * mutant: src/reac_segconf.c:738 `return -1;` -> `return added;`
+	 * mutant: src/reac_segconf.c:808 `return -1;` -> `return added;`
 	 * input: trunk-full */
 	if (!vlans_are(got, want, tab, n, mt, mn, cap))
 		abort();
@@ -820,7 +959,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	reac_segconf_init(c);
 
 	static char longl[121];
-	/* each parse returns the running number of segments (src/reac_segconf.h:156-160) */
+	/* each parse returns the running number of segments (src/reac_segconf.h:170-174) */
 	int returned = 1;
 	for (int f = 0; f < nfiles; f++) {
 		uint8_t lb = fuzz_u8(&in);
@@ -881,6 +1020,24 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	for (const char *nm = ""; nm; nm = nm[0] ? NULL : "nosuch0")
 		if (!m_find_trunk(m, nm, strlen(nm)))
 			check_trunk_absent(c, nm);
+	/* the ports before the refusal count, for the same reason; the probe asks the model first */
+	check_ports(c, m);
+	for (int i = 0; i < m->n_ports; i++) {
+		const char *nm = m->port[i].name;
+		check_port_setting(&c->port[i], reac_segconf_port_setting(c, nm), &m->port[i]);
+		char probe[NAME_LEN + 2];
+		snprintf(probe, sizeof probe, "%sx", nm);
+		if (!m_find_port(m, probe, strlen(probe)))
+			check_port_absent(c, probe);
+		for (size_t k = 0; k <= strlen(nm); k++)
+			probe[k] = nm[k] >= 'a' && nm[k] <= 'z' ? (char)(nm[k] - 'a' + 'A')
+			         : nm[k] >= 'A' && nm[k] <= 'Z' ? (char)(nm[k] - 'A' + 'a') : nm[k];
+		if (!m_find_port(m, probe, strlen(probe)))
+			check_port_absent(c, probe);
+	}
+	for (const char *nm = ""; nm; nm = nm[0] ? NULL : "nosuch0")
+		if (!m_find_port(m, nm, strlen(nm)))
+			check_port_absent(c, nm);
 	check_refusals(c, m);
 	for (int i = 0; i < m->n_kept && i < c->n_refusals; i++) {
 		check_address(c->refusal[i], m->kept[i]);

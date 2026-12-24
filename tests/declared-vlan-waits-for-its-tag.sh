@@ -119,6 +119,7 @@ echo "a-before-11 $(netdev trunkA.11)"
 echo "a-before-22 $(netdev trunkA.22)"
 echo "a-before-33 $(netdev trunkA.33)"
 
+free_ports "$CONF" trunkA
 HOME="$CONF" REAC_DEBUG=1 "$BIN" >"$RT/a.log" 2>&1 &
 APID=$!
 sleep 4

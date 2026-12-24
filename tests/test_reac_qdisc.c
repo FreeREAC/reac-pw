@@ -30,12 +30,17 @@
  *    (-Wl,--wrap in meson.build): the policy under test is the real reac_qdisc.c,
  *    the kernel is a script. The wrap changes nothing about what the daemon links.
  *
+ * 5. THE SYSTEM CLOCK WAS SET BACK: the queue this daemon installed is replaced, once for
+ *    each hold the pacer reports, and the pacer is told only after the kernel took it. A
+ *    queue this daemon did not install, and the hardware form, are left alone.
+ *
  * No socket beyond one netlink dump of the host's own qdisc table, which is a read
  * and changes nothing; the arm/disarm cases touch no device at all. Safe beside a
  * live rig. */
 #include "reac_qdisc.h"
 
 #include <reac/transport/reac_etf_qdisc.h>
+#include <reac/transport/reac_pacer.h>
 
 #include <errno.h>
 #include <stdio.h>
@@ -110,6 +115,24 @@ int __wrap_reac_etf_qdisc_offloaded(int ifindex)
 {
 	(void)ifindex;
 	return fake_offloaded;
+}
+
+/* The pacer's two calls about a stale launch queue (section 5): the hold it reports, and
+ * the renewals it was told of. */
+static uint32_t fake_hold, told_hold;
+static int tellings;
+
+uint32_t __wrap_reac_pacer_launch_queue_stale(const struct reac_pacer *p)
+{
+	(void)p;
+	return fake_hold;
+}
+
+void __wrap_reac_pacer_launch_queue_renewed(struct reac_pacer *p, uint32_t hold)
+{
+	(void)p;
+	told_hold = hold;
+	tellings++;
 }
 
 /* if_nametoindex, scripted: 0 = the real one (lo), N > 0 = every name is interface N. */
@@ -457,6 +480,67 @@ int main(void)
 	      "and says why: %s", said);
 	free(said);
 	reac_qdisc_release(&q);
+
+	/* ---- 5. the launch queue is renewed after the system clock was set back */
+	static struct reac_pacer pacer;
+	memset(&q, 0, sizeof q);
+	fake_state = REAC_ETF_QDISC_NONE; fake_install_rc = 0; fake_capable = 0;
+	capture_begin();
+	(void)reac_qdisc_arm(&q, "lo", 1);
+	free(capture_end());
+
+	/* CONTROL: no hold, nothing is touched. */
+	installs = removes = tellings = 0; fake_hold = 0;
+	CHECK(reac_qdisc_follow_clock(&q, &pacer) == 0 && installs == 0 && tellings == 0,
+	      "a usable queue is left alone (installs %d)", installs);
+
+	fake_hold = 1;
+	capture_begin();
+	rc = reac_qdisc_follow_clock(&q, &pacer);
+	said = capture_end();
+	CHECK(rc == 0 && installs == 1 && tellings == 1 && told_hold == 1,
+	      "a stale queue is replaced and the pacer told (rc %d installs %d told %u)", rc,
+	      installs, told_hold);
+	CHECK(q.installed == 1 && q.ifindex > 0, "the queue stays on record for the exit");
+	CHECK(strstr(said, "renewed the etf qdisc on lo") != NULL, "and says so: %s", said);
+	free(said);
+	CHECK(reac_qdisc_follow_clock(&q, &pacer) == 0 && installs == 1 && tellings == 1,
+	      "the same hold is answered once (installs %d)", installs);
+	fake_hold = 2;
+	capture_begin();
+	(void)reac_qdisc_follow_clock(&q, &pacer);
+	free(capture_end());
+	CHECK(installs == 2 && told_hold == 2, "a second set of the clock is answered again");
+
+	/* The kernel refuses, and has already taken the old queue away: said once, the pacer
+	 * is not told, and the record says what is true. */
+	fake_hold = 3; fake_install_rc = -EPERM; fake_state = REAC_ETF_QDISC_NONE; tellings = 0;
+	capture_begin();
+	rc = reac_qdisc_follow_clock(&q, &pacer);
+	(void)reac_qdisc_follow_clock(&q, &pacer);
+	said = capture_end();
+	CHECK(rc == -EPERM && tellings == 0 && installs == 3,
+	      "a refused renewal is not reported as one (rc %d told %d installs %d)", rc, tellings,
+	      installs);
+	CHECK(q.installed == 0, "no queue is on record when none is there");
+	CHECK(strstr(said, "CANNOT RENEW the etf qdisc on lo") != NULL, "and is said: %s", said);
+	free(said);
+	fake_install_rc = 0;
+
+	/* Not ours, and the hardware form: neither is touched. */
+	memset(&q, 0, sizeof q);
+	fake_hold = 4; installs = removes = offloads = tellings = 0;
+	CHECK(reac_qdisc_follow_clock(&q, &pacer) == -ENOENT && installs + removes + tellings == 0,
+	      "a queue this daemon did not install is left alone");
+	memset(&q, 0, sizeof q);
+	q.installed = 1; q.offload = 1; q.ifindex = 1; strcpy(q.ifname, "lo");
+	capture_begin();
+	rc = reac_qdisc_follow_clock(&q, &pacer);
+	said = capture_end();
+	CHECK(rc == -ENOTSUP && installs + removes + offloads + tellings == 0,
+	      "the hardware form is left alone (rc %d)", rc);
+	CHECK(strstr(said, "HARDWARE LAUNCH on lo is not renewed") != NULL, "and says so: %s", said);
+	free(said);
 
 	printf(fails ? "FAIL %d\n" : "OK\n", fails);
 	return fails ? 1 : 0;

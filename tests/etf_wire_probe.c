@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
 
-/* The instrument for tests/etf-qdisc-owned.sh. Two questions, one binary, because
+/* The instrument for tests/etf-qdisc-owned.sh and tests/etf-late-is-the-wake.sh. Two
+ * questions, one binary, because
  * both have to be asked about the SAME namespace and neither may be answered by
  * parsing another program's output.
  *
@@ -37,6 +38,8 @@
 #include <linux/if_packet.h>
 #include <net/if.h>
 #include <poll.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -135,6 +138,22 @@ static int do_stats(const char *ifname)
 	return 0;
 }
 
+/* oversleep <us> <command...> — run a command whose every sleep ends about <us> late: the
+ * timer slack that the kernel adds to a sleep of a thread with no real-time scheduling, and
+ * none may be asked for. exec keeps both, and each thread takes them from the one that
+ * started it. A fault that is made this way does not depend on how busy the host is. */
+static int do_oversleep(unsigned long us, char **argv)
+{
+	const struct rlimit none = { 0, 0 };
+	if (setrlimit(RLIMIT_RTPRIO, &none) != 0 || prctl(PR_SET_TIMERSLACK, us * 1000ul) != 0) {
+		perror("oversleep");
+		return 5;
+	}
+	execvp(argv[0], argv);
+	perror(argv[0]);
+	return 5;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc >= 3 && !strcmp(argv[1], "qdisc"))
@@ -143,7 +162,9 @@ int main(int argc, char **argv)
 		return do_stats(argv[2]);
 	if (argc >= 4 && !strcmp(argv[1], "count"))
 		return do_count(argv[2], atoi(argv[3]));
-	fprintf(stderr, "usage: %s qdisc <ifname> | stats <ifname> | count <ifname> <secs>\n",
-	        argv[0]);
+	if (argc >= 4 && !strcmp(argv[1], "oversleep"))
+		return do_oversleep(strtoul(argv[2], NULL, 10), argv + 3);
+	fprintf(stderr, "usage: %s qdisc <ifname> | stats <ifname> | count <ifname> <secs> | "
+	        "oversleep <us> <command...>\n", argv[0]);
 	return 64;
 }
