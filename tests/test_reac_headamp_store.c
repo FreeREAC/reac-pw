@@ -168,7 +168,7 @@ static int test_when_it_writes(void)
 	CHK(!strcmp(after(st, now, 30), "35:0=1,35:2=2,40:1=1"));
 	CHK(stat(path, &sb) == 0);
 	const ino_t before = sb.st_ino;
-	CHK(reac_headamp_stores_close(st, 1000) == 0);
+	CHK(reac_headamp_stores_close(st, REAC_HEADAMP_STORE_EXIT_MS) == 0);
 	CHK(stat(path, &sb) == 0 && sb.st_ino == before);
 
 	/* A CHANGED CONFIGURATION IS IN THE FILE AFTER ONE START, with nobody setting a value.
@@ -179,14 +179,14 @@ static int test_when_it_writes(void)
 	s = reac_headamp_stores_get(st, "seg0");
 	start(s, &conf, 1);
 	reac_headamp_store_note(s, BOX, 41, REAC_HEADAMP_PAD, 0);
-	CHK(reac_headamp_stores_close(st, 1000) == 0);
+	CHK(reac_headamp_stores_close(st, REAC_HEADAMP_STORE_EXIT_MS) == 0);
 	const struct reac_headamp_setting *const then[] = { &off, &conf };
 	for (int i = 0; i < 2; i++) {
 		st = reac_headamp_stores_new(dir);
 		s = reac_headamp_stores_get(st, "seg0");
 		CHK(!strcmp(start(s, then[i], 1), i ? "35:0=1,35:2=2,40:1=1,41:1=1"
 		                                    : "35:0=1,35:2=2,40:1=1,41:1=0"));
-		CHK(reac_headamp_stores_close(st, 1000) == 0);
+		CHK(reac_headamp_stores_close(st, REAC_HEADAMP_STORE_EXIT_MS) == 0);
 	}
 	return 0;
 }
@@ -214,7 +214,9 @@ static int test_a_disk_that_fails(void)
 	listen_to_stderr(1);
 	CHK(!strcmp(after(st, now + REAC_HEADAMP_STORE_RETRY_NS - 1, 60), "35:0=1,35:2=2,40:1=1"));
 	int back = until(st, now + REAC_HEADAMP_STORE_RETRY_NS, "1:0=1,35:0=1,35:2=2,40:1=1");
-	after(st, now + REAC_HEADAMP_STORE_RETRY_NS, 20);
+	/* the word follows the file, by the flush of the directory: as long as the disk takes */
+	for (uint64_t end = real_ns() + 5000 * MS; !said("again") && real_ns() < end; usleep(1000))
+		reac_headamp_stores_tick(st, now + REAC_HEADAMP_STORE_RETRY_NS);
 	listen_to_stderr(0);
 	CHK(back && said("again") == 1);
 
@@ -300,7 +302,7 @@ static int test_a_file_that_is_not_ours(void)
 		struct reac_headamp_store *s = reac_headamp_stores_get(st, "seg0");
 		int as_configured = !strcmp(start(s, &conf, 1), "41:1=1");
 		after(st, 100000 * MS, 20);
-		int rc = reac_headamp_stores_close(st, 1000);
+		int rc = reac_headamp_stores_close(st, REAC_HEADAMP_STORE_EXIT_MS);
 		listen_to_stderr(0);
 		CHK(as_configured && rc == 0);
 		CHK(said(path) == 1 && said(why[i]) == 1);
