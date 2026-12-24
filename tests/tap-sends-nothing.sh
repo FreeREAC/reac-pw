@@ -51,8 +51,8 @@ trap cleanup EXIT
 
 unshare -n sleep 600 &
 NSPID=$!
-for i in $(seq 20); do nsenter -t $NSPID -n true 2>/dev/null && break; sleep 0.1; done
-nsenter -t $NSPID -n true 2>/dev/null || {
+for i in $(seq 100); do [ "$(cat /proc/$NSPID/comm 2>/dev/null)" = sleep ] && break; sleep 0.1; done
+[ "$(cat /proc/$NSPID/comm 2>/dev/null)" = sleep ] || {
 	echo "SKIP: no nested network namespace for the peer end"; exit 77; }
 
 ip link add tps0 type veth peer name tpm0 || exit 90
