@@ -34,7 +34,7 @@ BuildRequires:  pkgconfig(libspa-0.2)
 # >=1.13.0 SINCE 1.0.46: a head-amp command names its box and the pacer starts from a bank, one
 # table for each box; an older header does not compile.
 # >=1.14.0 SINCE 1.0.47: the frame builder and the decoder take the size of the caller's buffer; an
-# older header does not compile.
+# older header does not compile. struct reac_ring and struct reac_tap grew, and this build allocates both.
 BuildRequires:  pkgconfig(libreac) >= 1.14.0
 # libreac-transport (2026-09-11-reac-transport-library, 0.5.11): the
 # sockets, SCHED_FIFO pacer, RT threads, VLAN/topology scan, ring and segment lock that used

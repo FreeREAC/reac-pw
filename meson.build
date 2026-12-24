@@ -139,6 +139,7 @@ libreac_dep = dependency('libreac', version : '>=1.14.0', required : true)
 # this build allocates one.
 # >=1.10.0 SINCE 1.0.42: reac_etf_qdisc_stats_read's dump walker stops at the bytes recv() returned
 # (an unpadded last message no longer walks the stale buffer); the health line reads through it.
+# >=1.14.0 SINCE 1.0.47: struct reac_ring grew, and struct reac_tap with it; this build allocates both.
 libreac_transport_dep = dependency('libreac-transport', version : '>=1.14.0', required : true)
 
 # A sibling libreac checkout's transport/src — dev-only, for the one spot that needs the
