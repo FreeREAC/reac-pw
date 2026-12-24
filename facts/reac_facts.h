@@ -297,7 +297,11 @@
  */
 #define REAC_OP_DT1_CONTAINER           0x0403
 
-/* The op a cfea announce always carries. [EVIDENCED (corpus).] */
+/* The op a cfea announce carries. Thirty cfea blocks from an M-5000 are all
+ * zero, op included, and are announces by their type word alone. [EVIDENCED
+ * (corpus) — 28 894 of 28 924 cfea blocks; the other thirty are all-zero
+ * blocks (m5000-s1608-96k matrix capture, 2026-07-11).]
+ */
 #define REAC_OP_ANNOUNCE                0xffff
 
 /* ---- The control block's header, as the firmware builds it ---------------------
@@ -1091,9 +1095,9 @@
  *
  * THE MEASUREMENT. Taken on the live rig 2026-08-23 as phantom-test.pcap
  * and filed as
- * reacpw-s1608-48k-clean__phantom-ch24-on-off-2026-08-23.pcap in
- * ~/Devel/audio/reac-captures-raw/ (it still needs a MANIFEST row and a
- * distillation pass before it joins the committed corpus):
+ * reacpw-s1608-48k-clean__phantom-ch24-on-off-2026-08-23.pcap in the
+ * raw capture set, which is not published (it still needs a MANIFEST
+ * row and a distillation pass before it joins the committed corpus):
  * interface enp131s0 (the S-1608 segment), ethertype 0x8819 only,
  * snaplen 200, twelve seconds — idle, then phantom set TRUE on head-amp
  * CH 0x24, four seconds, then phantom set FALSE on 0x24, nothing else
@@ -2029,8 +2033,10 @@
  */
 #define REAC_MASTER_ONLY_CADENCE_FRAMES_44K1 3675
 
-/* The master-only cadence in frames at 96 kHz. [INFERRED — the 48 kHz count
- * scaled by PKT_RATE_96K / PKT_RATE_48K; no 96 kHz capture measures it yet.]
+/* The master-only cadence in frames at 96 kHz. [EVIDENCED (corpus) — 793 of
+ * 948 intervals between a desk's cfea announces at 96 kHz are 8000 frames +-3
+ * (M-5000 matrix captures, 2026-07-11); the rest straddle a restart. Also the
+ * 48 kHz count scaled by PKT_RATE_96K / PKT_RATE_48K.]
  */
 #define REAC_MASTER_ONLY_CADENCE_FRAMES_96K 8000
 
