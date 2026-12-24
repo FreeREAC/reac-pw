@@ -17,7 +17,7 @@ fail=0
 say() { echo "FAIL: $*" >&2; fail=1; }
 # the sweep must reach the files it speaks about
 for f in src/main.c packaging/reac-pw.service packaging/reac-pw.spec debian/reac-pw.postinst debian/reac-pw.prerm \
-         tests/test_reac_enrolment_binding.c; do
+         tests/test_reac_segconf.c; do
 	[ -f "$f" ] || { echo "FAIL: $f missing: the sweep is broken, not the tree" >&2; exit 2; }
 done
 has_text() { [[ "$(<"$1")" == *"$2"* ]]; }   # a plain text test, not a pattern over source

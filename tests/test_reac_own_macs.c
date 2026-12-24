@@ -8,7 +8,7 @@
  * interface table is a scripted netdir (`<name>/address`), read by the same code that reads
  * /sys/class/net, and the screen judges an Ethernet frame by its source address. The mirrored
  * stream itself, libreac's frames through the hunt with the screen in and out of the path,
- * is test_reac_hunt's: it crosses into libreac, which the perturbed-protocol check builds
+ * is test_reac_own_stream's: it crosses into libreac, which the perturbed-protocol check builds
  * against the real numbers. */
 #include "reac_own_macs.h"
 
@@ -76,7 +76,7 @@ int main(void)
 
 	/* ---- B. THE SCREEN READS THE ETHERNET SOURCE: a frame from either of our interfaces is
 	 * dropped, said once, and a desk's is passed on. (The hunt this keeps the stream out of
-	 * runs in test_reac_hunt, whose frames are libreac's.) */
+	 * runs in test_reac_own_stream, whose frames are libreac's.) */
 	uint8_t fr[64] = { 0 };
 	struct ether_header *eh = (struct ether_header *)fr;
 	memcpy(eh->ether_dhost, BCAST, 6);
