@@ -61,7 +61,7 @@ struct reac_sink_cfg {
 	int sample_rate;      /* fixed pps authority: 44100/48000/96000 */
 	const uint8_t *src_mac;   /* stable Roland-OUI src MAC for the virtual box */
 	const uint8_t *master_mac;/* unicast destination once linked */
-	uint8_t console_field;    /* the impersonated mixer profile's default pace
+	uint8_t pace_code;    /* the impersonated mixer profile's default pace
 	                           * code (0 = 48 kHz, 1 = 96 kHz); the pacer
 	                           * overwrites cfea[19] + ENROLL from --rate before
 	                           * either reaches the wire (see reac_pace_code,
@@ -69,9 +69,12 @@ struct reac_sink_cfg {
 	const char *inst;         /* per-instance node suffix -> "reac-playback.<inst>"
 	                           * so one master per REAC VLAN coexists. NULL = bare. */
 	const char *label;        /* operator box name for the node description        */
-	/* Optional MASTER head-amp send table, forwarded to the pacer. */
-	const struct reac_headamp_setting *headamps;
-	int n_headamps;
+	/* Optional MASTER head-amp values, for every box and for each one known, copied by
+	 * the pacer. */
+	const struct reac_headamp_bank *headamps;
+	/* Where a cell the door accepts is kept past this node (reac_headamp_store.h), or NULL
+	 * for nowhere. It outlives the node, and the table above already holds what is in it. */
+	struct reac_headamp_store *headamp_store;
 	/* Clock discipline (#75), forwarded to the pacer. 0 = the pacer free-runs on
 	 * CLOCK_MONOTONIC and no reference is ever read; 1 = the best-reference ladder
 	 * disciplines the cadence. THE SHIPPED DEFAULT IS ON — REAC_CLOCK_FOLLOW_DEFAULT
@@ -97,6 +100,9 @@ struct reac_sink_cfg {
 	 * the default is off is written where it is set, in main.c: the loop's sign
 	 * is verified on hardware and its measurement phase is not. */
 	int rate_match_off;
+	/* Nonzero = REACPW_PACER_TRIM=0: a master holds its TX ring with the resampler
+	 * (reac-pw#157) instead of its own pace (reac_pace_trim.h, reac-pw#160). */
+	int pace_trim_off;
 	/* THE SLAVE'S UPSTREAM CARRIER (0.5.6). Set on a segment JOINED to a box master:
 	 * this node runs with NO pacer and NO socket of its own, and its process() writes
 	 * the graph's PCM into this planar ring for `reac_slave` to place in the box's
@@ -109,6 +115,10 @@ struct reac_sink_cfg {
 	 * retired: a box on M grants a SLAVE and never announces, so what reaches its
 	 * outputs is an upstream at ITS width, unicast to it (DESIGN.md 0.5.6). */
 	struct reac_ring *upstream_ring;
+	/* Where the slave reads how much one graph cycle puts into that ring, in samples
+	 * (reac_slave.graph_quantum): it keeps the ring as short as that allows. Written by
+	 * the RT thread. NULL = nobody asks. */
+	_Atomic uint32_t *upstream_quantum;
 	/* WHAT THE BOX ANSWERED THE KNOCK WITH (#40, reac_knock_wire.h). A cold box answers
 	 * one complete scene transfer with its declaration, ONCE, and then waits for the
 	 * ENROLL of the master it reported to; the knock's master is not the pacer's, so the
@@ -243,6 +253,12 @@ void reac_sink_node_restamp_peer(struct reac_sink_node *n);
  * master engine. */
 struct reac_pacer *reac_sink_node_pacer(struct reac_sink_node *n);
 
+/* The segment's pace trim (reac_pace_trim.h), so the capture node knows when the GRAPH
+ * reference and the RX ring are held by the pace. Borrowed, same lifetime as the pacer
+ * above; NULL for a NULL sink. */
+struct reac_pace_trim;
+const struct reac_pace_trim *reac_sink_node_pace_trim(const struct reac_sink_node *n);
+
 /* IS A STAGEBOX MASTERING THE WIRE WE ARE DRIVING, with nobody enrolled to us?
  *
  * The segment aggregate this node already publishes, asked as a question instead of
@@ -295,12 +311,11 @@ int reac_sink_node_on_graph(const struct reac_sink_node *n, const char **why);
 void reac_sink_node_destroy(struct reac_sink_node *n);
 
 /* The bound on the correction handed to PipeWire's resampler is REAC_RATE_MATCH_MAX_PPM
- * (reac_rate_match.h), shared with the source node. Sized so the level loop settles
- * WELL inside the guard band rather than against it: with the pacer's measured 900 ppm
- * deficit and a proportional loop, the steady-state depth is target * (1 + drift/MAX),
- * which at 5000 ppm is 1.18 * target, below the guard's HIGH at 2 * target. If it is
- * ever REACHED the loop has lost authority and the discards come back, which is why the
- * applied correction is published rather than assumed. */
+ * (reac_rate_match.h), shared with the source node, and so is the level loop that
+ * computes it. A loop with an integrator holds the ring AT its setpoint whatever the
+ * steady drift, so the bound is about clocks, not about where the depth settles; if it
+ * is ever REACHED the loop has lost authority, which is why the applied correction and
+ * its clamp count are published rather than assumed. */
 #include "reac_rate_match.h"
 
 #endif /* REAC_SINK_NODE_H */

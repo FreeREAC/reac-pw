@@ -48,7 +48,7 @@ static uint64_t slot_ns(const struct reac_knock_wire *w, uint64_t slot)
 static void master_at_header(struct reac_master *m, const uint8_t src[6], int fps)
 {
 	struct reac_console_cfg c = REAC_CONSOLE_CFG_IDLE;
-	c.console_field = reac_pace_code(fps);
+	c.pace_code = reac_pace_code(fps);
 	reac_master_init(m, src, &c, fps);
 	for (int i = 0; i < m->cycle_len && m->cycle_pos != m->sub01_off; i++) {
 		uint16_t counter;
@@ -197,9 +197,9 @@ enum reac_knock_wire_act reac_knock_wire_heard(struct reac_knock_wire *w, uint64
 			w->due_ns = now_ns;
 		}
 	}
-	/* libreac's licence is cancelled by ANY frame and re-opens from it (reac_knock.h: the
-	 * cancellation is not a latch), so a wire that answered and went quiet again is knocked
-	 * on again, 500 ms after the last frame it carried. */
+	/* A frame cancels an OBSERVATION, which re-opens from it. A licence that has bought its
+	 * knock is spent (libreac reac_knock.c): a wire that answered is knocked on again after a
+	 * fresh init, the one it gets when the segment the answer made is gone. */
 	reac_knock_heard(&w->licence, now_ns);
 	enum reac_knock_wire_act act = REAC_KNOCK_WIRE_ACT_NONE;
 	if (w->state == REAC_KNOCK_WIRE_KNOCKING && evidence) {

@@ -114,6 +114,8 @@ ssize_t fuzz_recv(int fd, void *buf, size_t len, int flags)
 		g_nl.misuse = 1;
 	if (g_nl.next >= g_nl.n_chunks) {
 		errno = g_nl.end_errno;
+		if (errno == EINTR)
+			g_nl.end_errno = EAGAIN;   /* a signal comes once: the reader asks again */
 		return -1;
 	}
 	size_t n = g_nl.chunk_len[g_nl.next];

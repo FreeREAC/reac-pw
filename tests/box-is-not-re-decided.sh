@@ -88,6 +88,7 @@ $in_peer ip link set nbxp0 up; $in_peer ip link set ngnp0 up
 # NOTHING EVER SPEAKS ON nbxp0. It is up so the box segment is served; the far end is a
 # mixer that has not been switched on, which is the case being measured.
 
+free_ports "$CONF" ngn0
 HOME="$CONF" REAC_DEBUG=1 "$BIN" >"$LOG" 2>&1 &
 PID=$!
 

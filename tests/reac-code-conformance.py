@@ -130,6 +130,13 @@ LIBREAC_ONLY = [
 ]
 
 
+# THE ONE READER THAT NEEDS THE BYTES. reac_topo_tap_read() answers which VLAN and who, and
+# keeps the frame; the port's ear hands the frame to the hunt, so it reads the kernel's tag
+# itself. Which VLAN that means stays libreac's rule: the file is excused only while it asks
+# reac_topo_classify(). It goes when the tap read can return the frame.
+TAP_BYTES = {'reac_port_ear.c': 'reac_topo_classify('}
+
+
 def one_home_offences(src_dir, cfg_h):
     """Arm 3. Returns a list of 'file:line: why' strings."""
     out = []
@@ -154,6 +161,8 @@ def one_home_offences(src_dir, cfg_h):
                     out.append(f'{path.name}:{i}: "{m.group(1)}" is {values[m.group(1)]} '
                                f'in <reac/reac_cfg.h>; name it, never spell it')
             for rx, why in LIBREAC_ONLY:
+                if 'tap' in why and TAP_BYTES.get(path.name, '\0') in text:
+                    continue
                 if rx.search(line):
                     out.append(f'{path.name}:{i}: {why}')
     return out
@@ -175,11 +184,15 @@ def planted_one_home(cfg_h):
         'getqdisc': (good_code, 'int t = RTM_GETQDISC;\n', 1),
         'tagrule': (good_code, 'int t = st & TP_STATUS_VLAN_VALID;\n', 1),
     }
+    cases['ear'] = (good_code, 'reac_topo_classify(f); int t = PACKET_AUXDATA;\n', 0)
+    cases['ear-own-rule'] = (good_code, 'int t = PACKET_AUXDATA;\n', 1)
+    cases['ear-qdisc'] = (good_code, 'reac_topo_classify(f); int t = RTM_GETQDISC;\n', 1)
     for name, (code, c, want) in cases.items():
+        cname = 'reac_port_ear.c' if name.startswith('ear') else 'x.c'
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             (d / 'x.h').write_text(code)
-            (d / 'x.c').write_text('/* "' + val + '" in a comment is prose */\n' + c)
+            (d / cname).write_text('/* "' + val + '" in a comment is prose */\n' + c)
             got = len(one_home_offences(d, cfg_h))
             if (got > 0) != bool(want):
                 return f'the one-home arm {"passed" if want else "refused"} its planted ' \

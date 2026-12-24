@@ -65,4 +65,20 @@ const char *reac_link_owner_text(enum reac_link_owner v);
  * with `f->err` set when a dump failed or the name is unknown). Unprivileged. */
 enum reac_link_owner reac_link_owner_read(const char *ifname, struct reac_link_owner_facts *f);
 
+/* DOES THE MACHINE'S OWN NETWORK USE THIS PORT, itself or through anything stacked on it?
+ * A different question from the verdict above, which counts a VLAN of ours as the host's: here
+ * a stacked netdev counts only when it (or the port) carries an address beyond link scope, a
+ * default route, or is enslaved. It decides whether silencing the port may cut the machine off
+ * (arbitration spec §2d). 1 yes, 0 no, -errno when it could not be read: that is not a yes to
+ * remember, and never a no. */
+int reac_link_port_in_use(const char *ifname);
+
+/* Does NetworkManager manage this interface? It may be waiting for the address the question
+ * above looks for. NetworkManager's own state file says so; none, or none that says it, is 0. */
+int reac_link_nm_managed(int ifindex);
+
+/* Is the root half that keeps a Listener's latch across a reboot running
+ * (packaging/reac-pw-listener.service)? systemd holds its directory in /run for as long. */
+int reac_port_keeper_running(void);
+
 #endif /* REAC_LINK_OWNER_H */

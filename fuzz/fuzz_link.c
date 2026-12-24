@@ -333,7 +333,7 @@ static void take_text(const uint8_t *d, size_t n, char *out, size_t cap)
 /* One request and its reply: the code, and the kind and alias of the first link
  * message. */
 static int talk(struct model *m, const uint8_t *r, size_t len, char *kind, size_t kind_n,
-                char *alias, size_t alias_n)
+                char *alias, size_t alias_n, int want_link)
 {
 	if (m->socket_errno) {
 		int e = m->socket_errno;
@@ -348,7 +348,7 @@ static int talk(struct model *m, const uint8_t *r, size_t len, char *kind, size_
 	owe(m, r, len);
 	for (;;) {
 		if (m->next >= g_nl.n_chunks)
-			return -g_nl.end_errno;
+			return -(g_nl.end_errno == EINTR ? EAGAIN : g_nl.end_errno);
 		int c = m->next++;
 		const uint8_t *b = g_nl.chunk[c];
 		long off = 0, left = (long)g_nl.chunk_len[c];
@@ -361,7 +361,7 @@ static int talk(struct model *m, const uint8_t *r, size_t len, char *kind, size_
 				int32_t e = (int32_t)nl_rd32(b + off + NL_HDR);
 				return e > 0 ? RC_FAILS : e;
 			}
-			if (type != RTM_NEWLINK_) {
+			if (type != RTM_NEWLINK_ || !want_link) {   /* a write waits for its ACK */
 				nl_msg_next(ml, &off, &left);
 				continue;
 			}
@@ -398,7 +398,7 @@ static int model_read(struct model *m, const char *name, char *kind, size_t kind
 		return -ENODEV;
 	uint8_t r[NL_HDR + IFI_LEN];
 	req_head(r, sizeof r, RTM_GETLINK_, F_REQUEST, idx);
-	return talk(m, r, sizeof r, kind, kind_n, alias, alias_n);
+	return talk(m, r, sizeof r, kind, kind_n, alias, alias_n, 1);
 }
 
 static int model_write(struct model *m, const char *name, const char *alias)
@@ -418,7 +418,7 @@ static int model_write(struct model *m, const char *name, const char *alias)
 	memcpy(r + NL_HDR + IFI_LEN, &al, 2);
 	memcpy(r + NL_HDR + IFI_LEN + 2, &at, 2);
 	memcpy(r + NL_HDR + IFI_LEN + RTA_HDR, alias, alen);
-	return talk(m, r, len, NULL, 0, NULL, 0);
+	return talk(m, r, len, NULL, 0, NULL, 0, 0);
 }
 
 static enum reac_served_verdict model_decide(const char *kind, const char *alias)
@@ -489,8 +489,8 @@ static FUZZ_NOINLINE void check_socket(const struct nl_kernel *k)
 {
 	/* Every socket the reader opens it closes before it returns, and it sends, reads
 	 * and closes only that one.
-	 * contract: src/reac_link_alias.c:4-5 (one request, one answer)
-	 * mutant: src/reac_link_alias.c:91 `close(fd);` -> ``
+	 * contract: src/reac_nl.h:6-7 (one request, one answer)
+	 * mutant: src/reac_nl.c:52 `close(fd);` -> ``
 	 * input: read-served */
 	if (k->open || k->opened != k->closed || k->misuse)
 		abort();
@@ -503,11 +503,11 @@ static FUZZ_NOINLINE void check_requests(const struct nl_kernel *k, const struct
 	 * ACK with one IFLA_IFALIAS holding the alias, nothing for a mark the reply stopped,
 	 * and at exit a removal only of the marks still this daemon's.
 	 * contract: src/reac_link_alias.h:15-24, src/reac_served_mark.h:54-57, 65-67
-	 * mutant: src/reac_link_alias.c:138 `NLM_F_REQUEST | NLM_F_ACK` -> `NLM_F_REQUEST`
+	 * mutant: src/reac_link_alias.c:103 `NLM_F_REQUEST | NLM_F_ACK` -> `NLM_F_REQUEST`
 	 * input: mark-plain-nic
-	 * mutant: src/reac_link_alias.c:147 `RTA_ALIGN(a->rta_len)` -> `a->rta_len`
+	 * mutant: src/reac_link_alias.c:112 `RTA_ALIGN(a->rta_len)` -> `a->rta_len`
 	 * input: mark-plain-nic
-	 * mutant: src/reac_link_alias.c:117 `(int)idx` -> `(int)idx + 1`
+	 * mutant: src/reac_link_alias.c:77 `(int)idx` -> `(int)idx + 1`
 	 * input: read-served
 	 * mutant: src/reac_served_mark.c:102 `strcmp(alias, REAC_SERVED_ALIAS) != 0` -> `0`
 	 * input: unmark-after-host-renamed
@@ -524,9 +524,9 @@ static FUZZ_NOINLINE void check_refused(int opened_before, int opened)
 	/* A read or a write that cannot be made, a NULL or empty name, an alias too long for
 	 * the kernel or an interface with no index, opens no socket.
 	 * contract: src/reac_link_alias.h:17, 23-24 (-errno, -ENODEV for no such interface)
-	 * mutant: src/reac_link_alias.c:129 `if (!idx)` -> `if (0)`
+	 * mutant: src/reac_link_alias.c:94 `if (!idx)` -> `if (0)`
 	 * input: write-no-index
-	 * mutant: src/reac_link_alias.c:126 `alen >= IFALIASZ` -> `alen > IFALIASZ`
+	 * mutant: src/reac_link_alias.c:91 `alen >= IFALIASZ` -> `alen > IFALIASZ`
 	 * input: write-alias-256 */
 	if (opened != opened_before)
 		abort();
@@ -540,15 +540,15 @@ static FUZZ_NOINLINE void check_read(int rc, int want, const char *kind, const c
 	 * IFLA_IFALIAS, each the last one, cut at its NUL and to the buffer, and empty when
 	 * the reply has none.
 	 * contract: src/reac_link_alias.h:15-19
-	 * mutant: src/reac_link_alias.c:82 `IFLA_INFO_KIND` -> `IFLA_INFO_DATA`
+	 * mutant: src/reac_link_alias.c:49 `IFLA_INFO_KIND` -> `IFLA_INFO_DATA`
 	 * input: read-vlan-with-data
-	 * mutant: src/reac_link_alias.c:77 `copy_attr(a, alias, alias_n);` -> `copy_attr(a, kind, kind_n);`
+	 * mutant: src/reac_link_alias.c:45 `copy_attr(a, alias, alias_n);` -> `copy_attr(a, kind, kind_n);`
 	 * input: read-served
-	 * mutant: src/reac_link_alias.c:66 `nh->nlmsg_len < NLMSG_LENGTH(sizeof *err)` -> `0`
+	 * mutant: src/reac_nl.c:41 `nh->nlmsg_len < NLMSG_LENGTH(sizeof *e)` -> `0`
 	 * input: read-error-short
-	 * mutant: src/reac_link_alias.c:61 `NLMSG_OK(nh, n)` -> `NLMSG_OK(nh, (unsigned)n)`
+	 * mutant: src/reac_nl.c:36 `NLMSG_OK(nh, n)` -> `NLMSG_OK(nh, (unsigned)n)`
 	 * input: read-unpadded-last
-	 * mutant: src/reac_link_alias.c:70 `!= RTM_NEWLINK` -> `== NLMSG_DONE`
+	 * mutant: src/reac_nl.c:44 `nh->nlmsg_type == want` -> `nh->nlmsg_type != NLMSG_DONE`
 	 * input: read-after-other */
 	if (!same_rc(rc, want) || (rc == 0 && (strcmp(kind, want_kind) != 0 ||
 	                                       strcmp(alias, want_alias) != 0)))
@@ -560,9 +560,9 @@ static FUZZ_NOINLINE void check_bounds(const char *buf, size_t cap)
 	/* A text written into a buffer of `cap` bytes ends in a NUL inside them, and the byte
 	 * after them is as the harness left it.
 	 * contract: src/reac_link_alias.h:15-17 (into `kind` and `alias`, of their sizes)
-	 * mutant: src/reac_link_alias.c:32 `k >= n` -> `k > n`
+	 * mutant: src/reac_link_alias.c:31 `k >= n` -> `k > n`
 	 * input: read-alias-fills-buffer
-	 * mutant: src/reac_link_alias.c:101 `alias[0] = '\0';` -> ``
+	 * mutant: src/reac_link_alias.c:61 `alias[0] = '\0';` -> ``
 	 * input: read-plain-nic */
 	if (!text_within(buf, cap))
 		abort();
@@ -573,7 +573,7 @@ static FUZZ_NOINLINE void check_write(int rc, int want)
 	/* A write answers the reply's code: 0 for the ACK, the error otherwise, and
 	 * -ENAMETOOLONG for an alias the kernel cannot hold, IFALIASZ bytes or more.
 	 * contract: src/reac_link_alias.h:21-24
-	 * mutant: src/reac_link_alias.c:67 `: err->error;` -> `: 0;`
+	 * mutant: src/reac_nl.c:41 `: e->error;` -> `: 0;`
 	 * input: write-refused */
 	if (!same_rc(rc, want))
 		abort();

@@ -176,9 +176,19 @@ static int test_box_row(void)
 	CHK(home_with_conf("[segment eth9]\nrole = master\n") == 0);
 	if (!WIDTH_CASES_APPLY())
 		return 0;
-	setenv("REAC_BOX_CHANNELS_eth9", F("%d", PAIR), 1);
+	/* the S-1608's width is the one libreac's table carries, not the protocol's number */
+	const struct reac_box_model *m1608 = reac_box_catalogue_by_token("s1608");
+	CHK(m1608);
+	setenv("REAC_BOX_CHANNELS_eth9", F("%d", m1608->in_ch), 1);
 	listener_cfg_from_conf(&c, "eth9", 1);
-	CHK(c.box_channels == PAIR && c.box_model == NULL);
+	CHK(c.box_channels == m1608->in_ch && c.box_model == NULL && c.slave_row &&
+	    c.slave_row->in_ch == m1608->in_ch);
+	if (!reac_cli_box_row_for_width(PAIR)) {   /* a pair width no captured row has: refused */
+		listener_cfg_defaults(&c);
+		setenv("REAC_BOX_CHANNELS_eth9", F("%d", PAIR), 1);
+		listener_cfg_from_conf(&c, "eth9", 1);
+		CHK(c.box_channels == REAC_SLAVE_BOX_CHANNELS_DEFAULT);
+	}
 	setenv("REAC_BOX_CHANNELS_eth9", F("%d", PAIR + 1), 1);   /* not a pair multiple: refused, default kept */
 	listener_cfg_from_conf(&c, "eth9", 1);
 	CHK(c.box_channels == REAC_SLAVE_BOX_CHANNELS_DEFAULT);
@@ -332,9 +342,57 @@ static int test_conf_values_are_whole(void)
 	return 0;
 }
 
+/* ---- the serve gate: the last question before a socket that sends ---------------- */
+/* Every socket this process asks for, refused and counted: the engines start with one. */
+static int g_sockets;
+int socket(int domain, int type, int protocol)
+{
+	(void)domain; (void)type; (void)protocol;
+	g_sockets++;
+	errno = EPERM;
+	return -1;
+}
+
+/* The sockets a serve of lo (every machine has one), pinned `master`, asked for while its port is in `state`. The
+ * loop above it asks may_send too and normally stops first; here nothing stands before it. */
+static int sockets_of_a_serve(enum reac_port_state state, int *slot_free)
+{
+	static struct hearing h;
+	static struct listener slot[1];
+	memset(&h, 0, sizeof h);
+	memset(slot, 0, sizeof slot);
+	h.listeners = slot;
+	h.n_slots = 1;
+	memset(&g_ports, 0, sizeof g_ports);
+	g_ports.open = 1;
+	snprintf(g_ports.port[0].name, sizeof g_ports.port[0].name, "lo");
+	g_ports.port[0].present = 1;
+	g_ports.n_seg = 1;
+	snprintf(g_ports.seg[0].name, sizeof g_ports.seg[0].name, "lo");
+	g_ports.port[0].guard.state = state;
+	g_sockets = 0;
+	hearing_serve(&h, "lo", NULL);
+	*slot_free = !slot[0].opened && slot[0].cfg.tag[0] == '\0';
+	memset(&g_ports, 0, sizeof g_ports);
+	return g_sockets;
+}
+
+static int test_serve_gate(void)
+{
+	int slot_free = 0;
+	CHK(home_with_conf("[segment lo]\nrole = master\n") == 0);
+	clear_env();
+	CHK(sockets_of_a_serve(REAC_PORT_LISTENING, &slot_free) == 0);
+	CHK(slot_free);
+	/* the control: the same serve on a port that may send does ask for one */
+	CHK(sockets_of_a_serve(REAC_PORT_CLEAR, &slot_free) > 0);
+	return 0;
+}
+
 int main(void)
 {
 	int rc = 0;
+	rc |= test_serve_gate();
 	rc |= test_role_keys();
 	rc |= test_box_row();
 	rc |= test_layered_keys();

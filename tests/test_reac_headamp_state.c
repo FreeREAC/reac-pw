@@ -94,6 +94,9 @@ static void kv_int(struct spa_pod_builder *b, const char *k, int v)
 
 /* ---- part 1: the wire ---------------------------------------------------- */
 
+/* The box on the segment, packed. */
+#define BOX 0x0040ab010101ull
+
 /* A `struct reac_pacer` with the head-amp path initialised and NO socket: the
  * subset of reac_pacer_open's work that has no I/O in it (test_reac_rate_cfg.c's
  * bare_pacer_init, narrowed to what the command ring and the send table touch). */
@@ -103,6 +106,7 @@ static void bare_pacer_headamp_init(struct reac_pacer *p)
 	p->handle = NULL;
 	memcpy(p->src, SRC, 6);
 	reac_headamp_tx_init(&p->headamp);
+	p->headamp_mac = BOX;
 	atomic_init(&p->ha_cmd_head, 0);
 	atomic_init(&p->ha_cmd_tail, 0);
 }
@@ -142,7 +146,7 @@ static int test_props_write_emits_the_golden_record(void)
 	struct reac_pacer p;
 	bare_pacer_headamp_init(&p);
 	for (int i = 0; i < n; i++)
-		CHK(reac_pacer_headamp_set(&p, ha[i].ch, ha[i].param, ha[i].value) == 1);
+		CHK(reac_pacer_headamp_set(&p, BOX, ha[i].ch, ha[i].param, ha[i].value) == 1);
 	CHK(reac_pacer_headamp_drain(&p) == 1);   /* the RT side applies the cell */
 
 	uint8_t frame[REAC_FRAME_BYTES];
@@ -164,7 +168,7 @@ static int test_props_write_emits_the_golden_record(void)
 	 * the neighbouring channel produces a control block the golden does not
 	 * match. Without this the memcmp above could be passing on a frame the stamp
 	 * never touched. */
-	CHK(reac_pacer_headamp_set(&p, 33, REAC_HEADAMP_PHANTOM, 1) == 1);
+	CHK(reac_pacer_headamp_set(&p, BOX, 33, REAC_HEADAMP_PHANTOM, 1) == 1);
 	CHK(reac_pacer_headamp_drain(&p) == 1);
 	uint8_t other[REAC_FRAME_BYTES];
 	CHK(emit_filler(&p, other, 0x0e13) == 1);
@@ -311,51 +315,51 @@ static int test_every_refusal_is_visible(void)
  * written anything itself. */
 static int test_asserted_readback(void)
 {
-	struct reac_headamp_asserted t;
+	struct reac_headamp_bank t;
 	char buf[REAC_HEADAMP_ASSERTED_MAX];
 
 	/* Nothing set: the empty string, never a stray separator. */
-	reac_headamp_asserted_init(&t);
-	CHK(reac_headamp_asserted_render(&t, buf, sizeof buf) == 0);
+	memset(&t, 0, sizeof t);
+	CHK(reac_headamp_asserted_render(&t.every, buf, sizeof buf) == 0);
 	CHK(strcmp(buf, "") == 0);
 
 	/* The spec's own example, cells deliberately written out of order to pin
 	 * that the render is sorted by channel then param rather than by arrival. */
-	CHK(reac_headamp_asserted_set(&t, 35, REAC_HEADAMP_PHANTOM, 0) == 0);
-	CHK(reac_headamp_asserted_set(&t, 34, REAC_HEADAMP_SENS, 52) == 0);
-	CHK(reac_headamp_asserted_set(&t, 34, REAC_HEADAMP_PHANTOM, 1) == 0);
-	CHK(reac_headamp_asserted_render(&t, buf, sizeof buf) == strlen(buf));
+	CHK(reac_headamp_bank_set(&t, 0, 35, REAC_HEADAMP_PHANTOM, 0) == 0);
+	CHK(reac_headamp_bank_set(&t, 0, 34, REAC_HEADAMP_SENS, 52) == 0);
+	CHK(reac_headamp_bank_set(&t, 0, 34, REAC_HEADAMP_PHANTOM, 1) == 0);
+	CHK(reac_headamp_asserted_render(&t.every, buf, sizeof buf) == strlen(buf));
 	CHK(strcmp(buf, "34:0=1,34:2=52,35:0=0") == 0);
 
 	/* A DELIBERATE 0 IS A SETTING, not an absence: 35:0=0 above is phantom
 	 * turned OFF, and a reader must be able to see that it was turned off rather
 	 * than never touched. */
-	CHK(t.set[35][REAC_HEADAMP_PHANTOM] == 1 && t.value[35][REAC_HEADAMP_PHANTOM] == 0);
+	CHK(t.every.set[35][REAC_HEADAMP_PHANTOM] == 1 && t.every.value[35][REAC_HEADAMP_PHANTOM] == 0);
 
 	/* A later write replaces the cell; the list does not grow a duplicate. */
-	CHK(reac_headamp_asserted_set(&t, 34, REAC_HEADAMP_SENS, 20) == 0);
-	reac_headamp_asserted_render(&t, buf, sizeof buf);
+	CHK(reac_headamp_bank_set(&t, 0, 34, REAC_HEADAMP_SENS, 20) == 0);
+	reac_headamp_asserted_render(&t.every, buf, sizeof buf);
 	CHK(strcmp(buf, "34:0=1,34:2=20,35:0=0") == 0);
 
 	/* Out-of-range cells never enter the table, so the readback can never claim
 	 * a value the send table would have refused. */
-	CHK(reac_headamp_asserted_set(&t, REAC_HEADAMP_MAX_CH, REAC_HEADAMP_PHANTOM, 1) == -1);
-	CHK(reac_headamp_asserted_set(&t, 34, REAC_HEADAMP_SENS,
-	                              REAC_HEADAMP_SENS_MAX + 1) == -1);
-	CHK(reac_headamp_asserted_set(&t, 34, REAC_HEADAMP_PAD, 2) == -1);
-	reac_headamp_asserted_render(&t, buf, sizeof buf);
+	CHK(reac_headamp_bank_set(&t, 0, REAC_HEADAMP_MAX_CH, REAC_HEADAMP_PHANTOM, 1) == -1);
+	CHK(reac_headamp_bank_set(&t, 0, 34, REAC_HEADAMP_SENS,
+	                          REAC_HEADAMP_SENS_MAX + 1) == -1);
+	CHK(reac_headamp_bank_set(&t, 0, 34, REAC_HEADAMP_PAD, 2) == -1);
+	reac_headamp_asserted_render(&t.every, buf, sizeof buf);
 	CHK(strcmp(buf, "34:0=1,34:2=20,35:0=0") == 0);
 
 	/* A full table fits the buffer the node publishes from — the cap is derived,
 	 * not guessed, so a wider box can never truncate the readback silently. */
-	reac_headamp_asserted_init(&t);
+	memset(&t, 0, sizeof t);
 	for (int ch = 0; ch < REAC_HEADAMP_MAX_CH; ch++) {
-		CHK(reac_headamp_asserted_set(&t, (uint8_t)ch, REAC_HEADAMP_PHANTOM, 1) == 0);
-		CHK(reac_headamp_asserted_set(&t, (uint8_t)ch, REAC_HEADAMP_PAD, 1) == 0);
-		CHK(reac_headamp_asserted_set(&t, (uint8_t)ch, REAC_HEADAMP_SENS,
-		                              REAC_HEADAMP_SENS_MAX) == 0);
+		CHK(reac_headamp_bank_set(&t, 0, (uint8_t)ch, REAC_HEADAMP_PHANTOM, 1) == 0);
+		CHK(reac_headamp_bank_set(&t, 0, (uint8_t)ch, REAC_HEADAMP_PAD, 1) == 0);
+		CHK(reac_headamp_bank_set(&t, 0, (uint8_t)ch, REAC_HEADAMP_SENS,
+		                          REAC_HEADAMP_SENS_MAX) == 0);
 	}
-	size_t want = reac_headamp_asserted_render(&t, buf, sizeof buf);
+	size_t want = reac_headamp_asserted_render(&t.every, buf, sizeof buf);
 	CHK(want == strlen(buf));               /* nothing was truncated */
 	CHK(want < sizeof buf);
 	return 0;
@@ -369,14 +373,15 @@ static int test_asserted_readback(void)
 static int test_one_client_writes_another_reads(void)
 {
 	struct reac_pacer p;
-	struct reac_headamp_asserted mirror;
+	struct reac_headamp_bank bank = { 0 };   /* the main loop's copy of the pacer's */
+	struct reac_headamp_cells mirror;
 	struct reac_headamp_setting ha[REAC_HEADAMP_MAX_CH * REAC_HEADAMP_NPARAMS];
 	struct reac_headamp_prop_result res;
 	uint8_t buf[512];
 	const int MAX = (int)(sizeof ha / sizeof ha[0]);
 
 	bare_pacer_headamp_init(&p);
-	reac_headamp_asserted_init(&mirror);
+	reac_headamp_bank_cells(&bank, BOX, &mirror);
 
 	/* Nothing written yet: the reader sees an empty list — not a guess, not a
 	 * default, and not a switch it has no business drawing as `on`. */
@@ -396,13 +401,14 @@ static int test_one_client_writes_another_reads(void)
 		CHK(n == 2 && res.keys == 2);
 		CHK(reac_headamp_cfg_decide(0, REAC_BOX_S1608_IN, 32) == REAC_HEADAMP_REFUSE_NONE);
 		for (int i = 0; i < n; i++) {
-			CHK(reac_pacer_headamp_set(&p, ha[i].ch, ha[i].param, ha[i].value) == 1);
-			CHK(reac_headamp_asserted_set(&mirror, ha[i].ch, ha[i].param,
-			                              ha[i].value) == 0);
+			CHK(reac_pacer_headamp_set(&p, BOX, ha[i].ch, ha[i].param, ha[i].value) == 1);
+			CHK(reac_headamp_bank_set(&bank, BOX, ha[i].ch, ha[i].param,
+			                          ha[i].value) == 0);
 		}
 	}
 
 	/* CLIENT B, which wrote nothing, reads the cells off the property. */
+	reac_headamp_bank_cells(&bank, BOX, &mirror);
 	reac_headamp_asserted_render(&mirror, rendered, sizeof rendered);
 	CHK(strcmp(rendered, "32:0=1,32:2=52") == 0);
 

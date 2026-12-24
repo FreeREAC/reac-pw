@@ -278,21 +278,20 @@ int main(void)
 	CHECK(reac_segconf_refresh(&c) == 1, "a drop-in rewritten in the same second was not seen");
 	CHECK(role_of(&c, "s0") == REAC_ROLE_INTENT_MASTER, "the rewritten drop-in was not applied");
 
-	/* ---- `knock =` TAKES NO PLAN (#61): the knock has one content, and a word in a file
-	 * must not be able to select the stream; the key is refused by name, old value or new ---- */
+	/* ---- `knock =` IS A KEY LIKE ANY OTHER THE FILE DOES NOT HAVE: the generic refusal names
+	 * it, whatever the value; there is no refusal of its own ---- */
 	{
 		struct reac_segconf k;
 		reac_segconf_init(&k);
 		reac_segconf_parse(&k, "[segment e0]\nknock = Control\n[segment e1]\nrole = auto\n");
-		CHECK(k.refused == 1, "knock = control was not refused: the key takes no plan since 1.0.41");
-		CHECK(strstr(k.refusal[0], "knock") && strstr(k.refusal[0], "no plan"),
-		      "the refusal does not say the knock takes no plan: %s", k.refusal[0]);
+		CHECK(k.refused == 1, "knock = control was not refused");
+		CHECK(strstr(k.refusal[0], "has no key 'knock'"),
+		      "the refusal is not the generic one for an unknown key: %s", k.refusal[0]);
+		CHECK(!strstr(k.refusal[0], "no plan"),
+		      "the knock key still has a refusal of its own: %s", k.refusal[0]);
 		reac_segconf_init(&k);
 		reac_segconf_parse(&k, "[segment e0]\nknock = stream\n");
 		CHECK(k.refused == 1, "knock = stream was not refused");
-		reac_segconf_init(&k);
-		reac_segconf_parse(&k, "[segment e0]\nknock = flood\n");
-		CHECK(k.refused == 1, "an unknown knock value was not refused");
 	}
 
 	/* ---- THE BOX ROLE AND ITS MODEL ROW (2026-09-17 spec §4) ----
@@ -524,6 +523,51 @@ int main(void)
 		CHECK(role_of(&b, "e0") == REAC_ROLE_INTENT_TAP,
 		      "the key under a refused header went to the section before it");
 		CHECK(reac_segconf_find(&b, "e1") == NULL, "a refused header opened its segment");
+	}
+
+	/* ---- [port <nic>] listener = yes|no (arbitration spec §2d, 2026-12-22) ---- */
+	{
+		struct reac_segconf b;
+		reac_segconf_init(&b);
+		reac_segconf_parse(&b,
+			"[port eth0]\nlistener = yes\n"
+			"[port eth1]\nListener = NO\n"
+			"[segment eth0]\nrole = master\n");
+		CHECK(b.refused == 0, "a clean port file refused %u: %s", b.refused, b.refusal[0]);
+		CHECK(reac_segconf_port_setting(&b, "eth0") == REAC_PORT_LISTENER, "yes is not listener");
+		CHECK(reac_segconf_port_setting(&b, "eth1") == REAC_PORT_FREE, "no is not free");
+		CHECK(reac_segconf_port_setting(&b, "eth2") == REAC_PORT_AUTO, "a silent file is not auto");
+		CHECK(role_of(&b, "eth0") == REAC_ROLE_INTENT_MASTER, "the segment lost its role to the port");
+		CHECK(b.n == 1, "a [port] section opened a segment (%d)", b.n);
+
+		/* A LINE THAT IS REFUSED NEVER RELEASES A PORT. */
+		reac_segconf_init(&b);
+		reac_segconf_parse(&b,
+			"[port eth0]\nlistener = yes\nlistener = maybe\nrole = master\n"
+			"[port eth0.14]\nlistener = yes\n"
+			"[port]\nlistener = yes\n"
+			"[port a-name-too-long-by-far]\nlistener = yes\n");
+		CHECK(reac_segconf_port_setting(&b, "eth0") == REAC_PORT_LISTENER, "a bad value undid a good one");
+		CHECK(refusal_names(&b, "[port eth0] listener = 'maybe' is not yes|no"), "bad value not named");
+		CHECK(refusal_names(&b, "[port eth0] has no key 'role'"), "a role under a port was not refused");
+		CHECK(refusal_names(&b, "[port eth0.14] is a VLAN"), "a VLAN was taken for a port");
+		CHECK(refusal_names(&b, "[port] names no interface"), "a nameless port was not named");
+		CHECK(refusal_names(&b, "is longer than an interface name"), "a long port name was not named");
+		CHECK(b.n_ports == 1, "a refused header opened a port (%d)", b.n_ports);
+
+		/* THE DROP-IN'S WORD IS THE LAST ONE, like every other key. */
+		reac_segconf_init(&b);
+		reac_segconf_parse_file(&b, "[port eth0]\nlistener = yes\n", "reac-pw.conf");
+		reac_segconf_parse_file(&b, "[port eth0]\nlistener = no\n", "reac-pw.conf.d/50-openmixer.conf");
+		CHECK(b.refused == 0, "an override was refused: %s", b.refusal[0]);
+		CHECK(reac_segconf_port_setting(&b, "eth0") == REAC_PORT_FREE, "the drop-in did not win");
+
+		reac_segconf_init(&b);
+		char many[1024]; size_t at = 0;
+		for (int i = 0; i <= REAC_SEGCONF_PORTS; i++)
+			at += (size_t)snprintf(many + at, sizeof many - at, "[port p%d]\nlistener = yes\n", i);
+		reac_segconf_parse(&b, many);
+		CHECK(b.n_ports == REAC_SEGCONF_PORTS && refusal_names(&b, "-port bound"), "the bound was not said");
 	}
 
 	unlink(path);

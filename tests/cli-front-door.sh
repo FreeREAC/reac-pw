@@ -50,6 +50,7 @@
 # unprivileged desk shell it is the trivial early-return case. Either way the assertion
 # is derived from a measurement, not a guess about the caller.
 set -u
+. "$(dirname "$0")/no-graph.sh"   # the daemon started here reaches nobody's sound server
 BIN="${1:?usage: cli-front-door.sh /path/to/reac-pw}"
 SKIP=77
 
@@ -140,7 +141,7 @@ echo "$OUT" | grep -q "^usage:" \
 # ---- 4a. A KNOWN KNOB IS ACCEPTED BY THE FLAG LOOP and announced at the cli layer. The
 #          daemon is killed after a few seconds: what is asserted is that it got PAST
 #          argument parsing, not what it did next.
-D=$(mktemp -d); trap 'rm -rf "$D"' EXIT
+D=$(mktemp -d); trap 'rm -rf "$D" "$NO_GRAPH"' EXIT
 unshare -r -n env HOME="$D" timeout 5 "$BIN" --set REAC_DEBUG=1 --pcap /nonexistent.pcap \
 	>"$D/set.log" 2>&1
 if grep -q "^usage:" "$D/set.log"; then

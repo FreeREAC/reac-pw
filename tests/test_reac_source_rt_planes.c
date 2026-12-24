@@ -56,6 +56,17 @@ int main(int argc, char **argv)
 	uint32_t after = reac_ring_readable(&ring);
 	uint32_t bad = reac_source_node_bad_buffers(n);
 	int whole = fx_skip_whole(c, 0);
+	/* A cycle that read the ring hands the resampler a rate (reac-pw#158: through
+	 * pw_stream_set_rate, never by writing the area), and a fresh loop asks for none. */
+	if (!whole && (fx_rate_calls != 1 || fx_rate != 1.0)) {
+		fprintf(stderr, "FAIL: %s: set_rate called %d times with %.9f, want once with 1\n",
+		        argv[1], fx_rate_calls, fx_rate);
+		return 1;
+	}
+	if (whole && fx_rate_calls != 0) {
+		fprintf(stderr, "FAIL: %s: a skipped cycle still steered the resampler\n", argv[1]);
+		return 1;
+	}
 	if (bad != (uint32_t)fx_counted(c, 0)) {
 		fprintf(stderr, "FAIL: %s: %u cycles counted bad, want %d\n", argv[1], bad,
 		        fx_counted(c, 0));

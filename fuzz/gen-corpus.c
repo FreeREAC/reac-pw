@@ -354,6 +354,115 @@ static void params_int(struct g *g)
 	tail(g);
 }
 
+/* ---- fuzz_saved: [flags][cells][channel, param, value]...[text] ------------------------ */
+
+#define SEALED 1            /* the harness ends the text with its checksum */
+#define BOX_1 "box 00:40:ab:01:02:03 "
+#define BOX_2 "box 00:40:ab:0a:0b:0c "
+#define FILE_1 "reac-pw-headamp 1\n"
+
+/* One configured cell, or none with a param of -1. */
+struct conf {
+	int ch, param, value;
+};
+static const struct conf NO_CONF = { 0, -1, 0 };
+
+static void saved(const char *name, unsigned flags, struct conf a, struct conf b, const char *text)
+{
+	struct g g = { .n = 0 };
+	put8(&g, flags);
+	put8(&g, (unsigned)((a.param >= 0) + (b.param >= 0)));
+	for (int i = 0; i < 2; i++) {
+		const struct conf c = i ? b : a;
+		if (c.param < 0)
+			continue;
+		put8(&g, (unsigned)c.ch);
+		put8(&g, (unsigned)c.param);
+		put8(&g, (unsigned)c.value);
+	}
+	puts_(&g, text);
+	emit("saved", name, &g);
+}
+
+/* A file of `n` boxes, a cell on each. */
+static void saved_boxes(const char *name, int n)
+{
+	char text[1024];
+	size_t at = (size_t)snprintf(text, sizeof text, FILE_1);
+	for (int i = 1; i <= n; i++)
+		at += (size_t)snprintf(text + at, sizeof text - at, "box 00:40:ab:00:00:%02x 35:0=1\n", i);
+	snprintf(text + at, sizeof text - at, "conf \n");
+	saved(name, SEALED, NO_CONF, NO_CONF, text);
+}
+
+static void gen_saved(void)
+{
+	const struct conf no = NO_CONF;
+	static const char TWO[] = FILE_1 BOX_1 "35:0=1,35:2=42,36:1=0\n" BOX_2 "35:0=0\nconf 35:2=20\n";
+
+	/* a file of two boxes and a configured gain, started with nothing configured; the same
+	 * with one bit of a value changed after the sum was made; and cut short by a byte */
+	saved("two-boxes", SEALED, no, no, TWO);
+	saved("one-bit", 0, no, no,
+	      FILE_1 BOX_1 "35:0=0,35:2=42,36:1=0\n" BOX_2 "35:0=0\nconf 35:2=20\nsum 1a08ad6d\n");
+	saved("cut-short", 0, no, no,
+	      FILE_1 BOX_1 "35:0=1,35:2=42,36:1=0\n" BOX_2 "35:0=0\nconf 35:2=20\nsum 1a08ad6d");
+	saved_boxes("eight-boxes", 8);
+	saved_boxes("nine-boxes", 9);
+
+	/* no file yet, and two configured cells; and a file that is not this daemon's */
+	saved("first-start", 0, (struct conf){ 35, 2, 20 }, (struct conf){ 41, 1, 1 }, "");
+	saved("not-ours", SEALED, no, no, "another-daemon 1\nconf \n");
+	saved("no-version", SEALED, no, no, "reac-pw-headamp \nconf \n");
+	saved("version-two", SEALED, no, no, "reac-pw-headamp 2\nconf \n");
+	saved("version-01", SEALED, no, no, "reac-pw-headamp 01\nconf \n");
+	saved("version-0002", SEALED, no, no, "reac-pw-headamp 0002\nconf \n");
+	saved("only-a-version", 0, no, no, FILE_1);
+
+	/* values a send table refuses, the first also in a file whose sum is wrong: then the
+	 * sum is what is said */
+	saved("gain-56", SEALED, no, no, FILE_1 BOX_1 "35:2=56\nconf \n");
+	saved("gain-56-sum-wrong", 0, no, no, FILE_1 BOX_1 "35:2=56\nconf \nsum 00000000\n");
+	saved("pad-two", SEALED, no, no, FILE_1 BOX_1 "35:1=2\nconf \n");
+	saved("channel-48", SEALED, no, no, FILE_1 BOX_1 "48:0=1\nconf \n");
+	saved("param-three", SEALED, no, no, FILE_1 BOX_1 "35:3=1\nconf \n");
+	saved("value-257", SEALED, no, no, FILE_1 BOX_1 "35:0=257\nconf \n");
+	saved("value-1000", SEALED, no, no, FILE_1 BOX_1 "35:0=1000\nconf \n");
+	saved("configured-gain-56", SEALED, no, no, FILE_1 "conf 35:2=56\n");
+	saved("good-then-bad", SEALED, no, no, FILE_1 BOX_1 "35:0=1\n" BOX_2 "35:2=56\nconf \n");
+
+	/* other spellings of a table: each is refused */
+	saved("capital-address", SEALED, no, no, FILE_1 "box 00:40:AB:01:02:03 35:0=1\nconf \n");
+	saved("address-with-dashes", SEALED, no, no, FILE_1 "box 00-40-ab-01-02-03 35:0=1\nconf \n");
+	saved("no-address", SEALED, no, no, FILE_1 "box 00:00:00:00:00:00 35:0=1\nconf \n");
+	saved("address-cut-short", SEALED, no, no, FILE_1 "box 00:40:ab");
+	saved("box-twice", SEALED, no, no, FILE_1 BOX_1 "35:0=1\n" BOX_1 "36:0=1\nconf \n");
+	saved("box-with-no-cell", SEALED, no, no, FILE_1 BOX_1 "\nconf \n");
+	saved("cells-out-of-order", SEALED, no, no, FILE_1 BOX_1 "36:0=1,35:0=1\nconf \n");
+	saved("cell-twice", SEALED, no, no, FILE_1 BOX_1 "35:0=0,35:0=1\nconf \n");
+	saved("leading-zero", SEALED, no, no, FILE_1 BOX_1 "035:0=1\nconf \n");
+	saved("comma-at-the-end", SEALED, no, no, FILE_1 BOX_1 "35:0=1,\nconf \n");
+	saved("no-value", SEALED, no, no, FILE_1 BOX_1 "35:0=\nconf \n");
+	saved("no-param", SEALED, no, no, FILE_1 BOX_1 "35:=1\nconf \n");
+	saved("no-channel", SEALED, no, no, FILE_1 BOX_1 ":0=1\nconf \n");
+	saved("no-configured-line", SEALED, no, no, FILE_1 BOX_1 "35:0=1\n");
+	saved("a-line-after", SEALED, no, no, FILE_1 BOX_1 "35:0=1\nconf \nmore\n");
+	saved("no-newline", SEALED, no, no, FILE_1 BOX_1 "35:0=1\nconf 35:0=1");
+
+	/* who wins. 48 V is stored on for the first box and off for the second; the start
+	 * configures it off for the first time, or on where it was off, or as it was; it takes
+	 * the last cell a box had; and it names a cell no table has, and one cell twice */
+	saved("configured-new", SEALED, (struct conf){ 35, 0, 0 }, no, TWO);
+	saved("configured-changed", SEALED, (struct conf){ 35, 2, 7 }, no, TWO);
+	saved("configured-changed-second", SEALED, (struct conf){ 36, 0, 1 }, no,
+	      FILE_1 BOX_1 "35:0=1\n" BOX_2 "36:0=0\nconf \n");
+	saved("configured-as-it-was", SEALED, (struct conf){ 35, 2, 20 }, no, TWO);
+	saved("configured-last-cell", SEALED, (struct conf){ 35, 0, 1 }, no,
+	      FILE_1 BOX_1 "35:0=0\n" BOX_2 "36:0=1\nconf \n");
+	saved("configured-no-such-cell", SEALED, (struct conf){ 48, 0, 1 }, (struct conf){ 35, 2, 56 }, TWO);
+	saved("configured-twice", SEALED, (struct conf){ 40, 2, 3 }, (struct conf){ 40, 2, 9 }, TWO);
+}
+
 /* ---- fuzz_rate: [flags][mask][buflen][u32 other][object] ------------------------------- */
 
 static void rate(const char *name, unsigned flags, unsigned mask, unsigned buflen,
@@ -855,29 +964,6 @@ static void gen_segconf(void)
 	seg1("ignore-words", 8, "[segment a]\nignore = 1\n[segment b]\nignore = TRUE\n"
 	     "[segment c]\nignore = yes\nignore = no\n[segment d]\nignore = 0\n[segment e]\n"
 	     "ignore = maybe\n");
-	/* `knock` lines: the plan names 1.0.40 took, in any case and with quotes, and names
-	 * of no plan; every one is refused by name since 1.0.41 (reac-pw#61), kept so that
-	 * the refusal and its reason stay checked */
-	seg1("knock-plans", 8, "[segment eth0]\nknock = control\n[segment eth1]\n"
-	     "role = tap\nknock = escalate\n[segment eth2]\nrole = slave\n");
-	{
-		const unsigned l[] = { 51, 0 };
-		const char *const t[] = { "[segment eth0]\nknock = \"STREAM\"\n",
-		                          "[segment eth0]\nknock = Control\n[segment eth1]\n" };
-		segc("knock-in-capitals", 8, 0, 2, l, t);
-	}
-	seg1("knock-refused", 8, "[segment eth0]\nknock = bogus\nknock =\n"
-	     "[segment eth1]\nknock = controlx\n");
-	{
-		/* a value of 300 bytes: the refusal's reason must come before the value it
-		 * quotes, or the 200-byte refusal is all value (found by the fuzzer, #61) */
-		static char longk[400];
-		int n = snprintf(longk, sizeof longk, "[segment eth0]\nknock = ");
-		memset(longk + n, 'x', 300);
-		n += 300;
-		snprintf(longk + n, sizeof longk - (size_t)n, "\n");
-		seg1("knock-long-value", 8, longk);
-	}
 	{
 		const unsigned l[] = { 50, 99, 0 };
 		const char *const t[] = {
@@ -989,12 +1075,372 @@ static void gen_segconf(void)
 		const char *const t[] = { "[trunk eth0]\nvlans = 1 2 3\n[segment eth0.2]\n" };
 		segc("trunk-full", 2, 1, 1, l, t);
 	}
+	/* THE PHYSICAL PORT'S SETTING (openmixer arbitration spec 2d): the sections an operator
+	 * writes, the key's every refusal, the headers' every refusal, the bound, and a drop-in
+	 * giving way to the hand-written file */
+	seg1("port-list", 8,
+	     "[port enp131s0]\n"
+	     "listener = yes   ; the venue's desk is the master\n"
+	     "[port enp2s0]\n"
+	     "LISTENER = \"No\"\n"
+	     "[port eth1]\n"
+	     "[port eth2]\n"
+	     "listener = perhaps\n"
+	     "role = tap\n"
+	     "listener\n"
+	     "[segment enp131s0.11]\n"
+	     "listener = yes\n"
+	     "role = tap\n");
+	seg1("port-headers", 8,
+	     "[port]\n"
+	     "listener = yes\n"
+	     "[port abcdefghijklmnop]\n"
+	     "[port abcdefghijklmno]\n"
+	     "listener = 1\n"
+	     "[port eth0.11]\n"
+	     "listener = yes\n"
+	     "[port eth0.0]\n"
+	     "[PORT eth0]\n"
+	     "listener = true\n"
+	     "[port ETH0]\n"
+	     "listener = 0\n"
+	     "[port eth0]\n"
+	     "listener = false\n"
+	     "[portx eth3]\n"
+	     "[port\teth4]\n"
+	     "listener = TRUE\n");
+	n = 0;
+	for (int i = 0; i < 17; i++)
+		n += (size_t)snprintf(big + n, sizeof big - n, "[port p%d]\nlistener = yes\n", i);
+	seg1("port-seventeen", 8, big);
+	{
+		const unsigned l[] = { 50, 0 };
+		const char *const t[] = {
+			"[port eth0]\nlistener = yes\n[port eth9]\nlistener = yes\n[port eth7]\n",
+			"[port eth0]\nlistener = no\n[port eth7]\nlistener = yes\n",
+		};
+		segc("port-overrides", 8, 0, 2, l, t);
+	}
+	n = (size_t)snprintf(big, sizeof big, "[port e0]\nlistener = yes\n[port e1%*s]\n"
+	                     "listener = no\n", 520, "x");
+	seg1("port-long-header", 8, big);
 	/* the CI crash of 2026-11-16 (fuzz-findings segconf-crash-e7e15674cd7b): a trunk named after the harness's own
 	 * absent-name probe, which read a trunk the file had declared; kept as the fuzzer wrote it, the bytes outside
 	 * ASCII included */
 	seg1("trunk-nosuch0", 8, " = 'slb]an= 4\n[trunk nosuch0]\nvl\x9fns =?ve'\r\np31s0= '\x8dl\xa0ve' \r\n");
 	seg1("empty", 0, "");
 	seg1("comments-only", 3, "# nothing\n; nothing\n   \n\t# indented\nx#y = 1\n");
+}
+
+/* ---- the wire of fuzz_ear and fuzz_knock ---------------------------------------------- */
+
+/* the type words of a REAC frame: audio only, a control block, a master's announce */
+#define FILLER 0x0000
+#define CONTROL 0xcdea
+#define ANNOUNCE 0xcfea
+
+static void put16be(struct g *g, unsigned v)
+{
+	put8(g, v >> 8 & 0xff);
+	put8(g, v & 0xff);
+}
+
+/* A broadcast frame of `n` bytes from 00:40:ab:01:02:`peer`, or from the harness's own
+ * address for peer 0: the counter, the type word, zeros and the end marker. `vid1` and
+ * `vid2` are 802.1Q tags in front of its type, 0 for none; they come on top of `n`. */
+static void frame(struct g *g, unsigned peer, unsigned vid1, unsigned vid2, unsigned ethertype,
+                  unsigned counter, unsigned word, unsigned n)
+{
+	const uint8_t box[5] = { 0x00, 0x40, 0xab, 0x01, 0x02 }, own[5] = { 0x02, 0, 0, 0, 0 };
+	for (int i = 0; i < 6; i++)
+		put8(g, 0xff);
+	for (int i = 0; i < 5; i++)
+		put8(g, peer ? box[i] : own[i]);
+	put8(g, peer ? peer : 1);
+	if (vid1) {
+		put16be(g, 0x8100);
+		put16be(g, vid1);
+	}
+	if (vid2) {
+		put16be(g, 0x8100);
+		put16be(g, vid2);
+	}
+	put16be(g, ethertype);
+	put16(g, counter);
+	put16be(g, word);
+	for (unsigned i = 18; i + 2 < n; i++)
+		put8(g, 0);
+	put16be(g, 0xc2ea);
+}
+
+/* ---- fuzz_ear: records of [flags][tci][ms][length][frame] ------------------------------- */
+
+#define EAR_TCI 1
+#define EAR_SCREEN 2
+#define EAR_FORGET 4
+
+static void ear_head(struct g *g, unsigned flags, unsigned tci, unsigned ms, unsigned n)
+{
+	put8(g, flags);
+	put16(g, tci);
+	put16(g, ms);
+	put16(g, n);
+}
+
+/* a REAC frame whose tags are all in its bytes */
+static void ear_frame(struct g *g, unsigned flags, unsigned ms, unsigned peer, unsigned vid1,
+                      unsigned vid2, unsigned n)
+{
+	ear_head(g, flags, 0, ms, n + (vid1 ? 4 : 0) + (vid2 ? 4 : 0));
+	frame(g, peer, vid1, vid2, 0x8819, 0x1234, FILLER, n);
+}
+
+/* a REAC frame whose tag the kernel took off */
+static void ear_vlan(struct g *g, unsigned flags, unsigned ms, unsigned peer, unsigned vid,
+                     unsigned word, unsigned n)
+{
+	ear_head(g, flags | EAR_TCI, vid, ms, n);
+	frame(g, peer, 0, 0, 0x8819, 0x1234, word, n);
+}
+
+static void gen_ear(void)
+{
+	struct g g = { .n = 0 };
+	ear_frame(&g, 0, 1, 3, 0, 0, 1492);
+	emit("ear", "untagged", &g);
+
+	g.n = 0;
+	ear_frame(&g, 0, 1, 3, 11, 0, 1492);
+	emit("ear", "tagged", &g);
+
+	g.n = 0;
+	ear_frame(&g, 0, 1, 3, 11, 12, 1492);
+	emit("ear", "double-tagged", &g);
+
+	g.n = 0;
+	ear_vlan(&g, 0, 1, 3, 13, FILLER, 1492);
+	emit("ear", "aux-tag", &g);
+
+	/* the kernel's tag is a priority tag, which names no VLAN; the one in the bytes does */
+	g.n = 0;
+	ear_head(&g, EAR_TCI, 0xe000, 1, 628 + 4);
+	frame(&g, 3, 14, 0, 0x8819, 0x1234, FILLER, 628);
+	emit("ear", "priority-tag", &g);
+
+	g.n = 0;
+	ear_frame(&g, 0, 1, 3, 0, 0, 628);
+	emit("ear", "box-return", &g);
+
+	/* a frame that ends inside its tag, and tagged and untagged frames of another type */
+	g.n = 0;
+	ear_head(&g, 0, 0, 1, 17);
+	for (int i = 0; i < 12; i++)
+		put8(&g, i < 6 ? 0xff : 0x02);
+	put16be(&g, 0x8100);
+	put16be(&g, 11);
+	put8(&g, 0x88);
+	ear_head(&g, 0, 0, 1, 64);
+	frame(&g, 3, 0, 0, 0x0806, 0, 0, 64);
+	ear_head(&g, EAR_TCI, 11, 1, 64);
+	frame(&g, 3, 0, 0, 0x0806, 0, 0, 64);
+	emit("ear", "not-reac", &g);
+
+	/* a box's frame, then two of ours looped back to us */
+	g.n = 0;
+	ear_frame(&g, EAR_SCREEN, 1, 3, 0, 0, 628);
+	ear_frame(&g, EAR_SCREEN, 1, 0, 0, 0, 1492);
+	ear_frame(&g, EAR_SCREEN, 1, 0, 0, 0, 1492);
+	emit("ear", "own-echo", &g);
+
+	g.n = 0;
+	for (int i = 0; i < 4; i++)
+		ear_vlan(&g, 0, 1, 3, 11 + (i & 1), FILLER, 628);
+	emit("ear", "two-vlans", &g);
+
+	/* 33 VLANs fill the table and the next six find no room; the port is crowded for three
+	 * seconds from the last of them; once the first are five seconds stale, two more VLANs
+	 * take their places */
+	g.n = 0;
+	for (unsigned v = 1; v <= 39; v++)
+		ear_vlan(&g, 0, 1, 3, v, FILLER, 88);
+	ear_head(&g, 0, 0, 3000, 0);
+	ear_head(&g, 0, 0, 1, 0);
+	ear_vlan(&g, 0, 1960, 3, 40, FILLER, 88);
+	ear_vlan(&g, 0, 1, 3, 41, FILLER, 88);
+	ear_vlan(&g, 0, 1, 3, 42, FILLER, 88);
+	emit("ear", "many-vlans", &g);
+
+	/* a crowded port, another cable on it, and the first VLAN again */
+	g.n = 0;
+	for (unsigned v = 1; v <= 34; v++)
+		ear_vlan(&g, 0, 1, 3, v, FILLER, 88);
+	ear_vlan(&g, EAR_FORGET, 1, 3, 1, FILLER, 88);
+	emit("ear", "forget", &g);
+
+	/* a master of its own on each of five VLANs, eight announces of each inside 40 ms */
+	g.n = 0;
+	for (int i = 0; i < 8; i++)
+		for (unsigned v = 11; v <= 15; v++)
+			ear_vlan(&g, 0, 1, v, v, ANNOUNCE, 88);
+	emit("ear", "five-masters", &g);
+
+	/* one announce, which is not yet a master that streams */
+	g.n = 0;
+	ear_vlan(&g, 0, 1, 3, 11, ANNOUNCE, 1492);
+	emit("ear", "one-announce", &g);
+}
+
+/* ---- fuzz_knock: operations of [op][ms] and what the op takes --------------------------- */
+
+static void kn_heard(struct g *g, unsigned ms, unsigned evidence, unsigned counter, unsigned word,
+                     unsigned n)
+{
+	put8(g, 0);
+	put16(g, ms);
+	put8(g, evidence);
+	put16(g, n);
+	frame(g, 3, 0, 0, 0x8819, counter, word, n);
+}
+
+static void kn_step(struct g *g, unsigned ms, unsigned trunk)
+{
+	put8(g, 1);
+	put16(g, ms);
+	put8(g, trunk);
+}
+
+/* `times` runs, `ms` apart */
+static void kn_run(struct g *g, unsigned ms, int times)
+{
+	for (int i = 0; i < times; i++) {
+		put8(g, 2);
+		put16(g, ms);
+	}
+}
+
+static void kn_taken(struct g *g, unsigned ms)
+{
+	put8(g, 3);
+	put16(g, ms);
+}
+
+static void gen_knock(void)
+{
+	/* a knock, slot by slot, and a step while it is open */
+	struct g g = { .n = 0 };
+	kn_step(&g, 600, 0);
+	kn_run(&g, 1, 300);
+	kn_step(&g, 1, 0);
+	emit("knock", "knock", &g);
+
+	/* a step before the wire was listened to for half a second, one at its end */
+	g.n = 0;
+	kn_step(&g, 100, 0);
+	kn_run(&g, 1, 1);
+	kn_step(&g, 398, 0);
+	kn_step(&g, 1, 0);
+	kn_run(&g, 1, 1);
+	emit("knock", "early-step", &g);
+
+	/* a whole cycle, every frame of its transfer in time, the next one's too late, and a
+	 * frame in the rest after them */
+	g.n = 0;
+	kn_step(&g, 600, 0);
+	kn_run(&g, 4, 700);
+	kn_run(&g, 1500, 2);
+	kn_heard(&g, 1, 0, 0x1234, FILLER, 628);
+	kn_run(&g, 1, 1);
+	emit("knock", "whole-cycle", &g);
+
+	/* knock, rest and knock again, a second between two runs */
+	g.n = 0;
+	kn_step(&g, 600, 0);
+	kn_run(&g, 1000, 40);
+	emit("knock", "rest", &g);
+
+	g.n = 0;
+	kn_step(&g, 600, 0);
+	for (int i = 0; i < 20; i++) {
+		put8(&g, 2 | 4);
+		put16(&g, 1);
+	}
+	kn_run(&g, 1, 20);
+	emit("knock", "wire-refuses", &g);
+
+	/* a frame first, no evidence of who sent it, and the knock waits half a second from it */
+	g.n = 0;
+	kn_heard(&g, 1, 0, 0x1234, FILLER, 1492);
+	kn_step(&g, 499, 0);
+	kn_run(&g, 1, 1);
+	kn_step(&g, 2, 0);
+	kn_run(&g, 1, 1);
+	emit("knock", "heard-first", &g);
+
+	/* the answer inside the scene transfer, runs after it, and the answer taken */
+	g.n = 0;
+	kn_step(&g, 600, 0);
+	kn_run(&g, 1, 300);
+	kn_heard(&g, 1, 1, 0x1234, CONTROL, 628);
+	kn_run(&g, 1, 4);
+	kn_taken(&g, 1);
+	kn_step(&g, 600, 0);
+	kn_run(&g, 5, 1);
+	emit("knock", "answered", &g);
+
+	g.n = 0;
+	kn_step(&g, 600, 0);
+	kn_run(&g, 1, 10);
+	kn_heard(&g, 1, 1, 1, FILLER, 628);
+	kn_heard(&g, 1, 1, 2, CONTROL, 340);
+	emit("knock", "answer-in-filler", &g);
+
+	g.n = 0;
+	kn_step(&g, 600, 0);
+	kn_run(&g, 1, 10);
+	for (unsigned i = 1; i <= 5; i++)
+		kn_heard(&g, 1, 1, i, CONTROL, 340);
+	emit("knock", "five-answers", &g);
+
+	/* an answer with the two bytes a capture leaves behind the end marker */
+	g.n = 0;
+	kn_step(&g, 600, 0);
+	kn_run(&g, 1, 10);
+	kn_heard(&g, 1, 1, 0x1234, CONTROL, 1494);
+	emit("knock", "long-answer", &g);
+
+	/* a box that floods filler has not answered: it is knocked on through the flood */
+	g.n = 0;
+	kn_step(&g, 600, 0);
+	kn_run(&g, 1, 300);
+	for (int i = 0; i < 8; i++) {
+		kn_heard(&g, 1, 0, 0x1234, FILLER, 628);
+		kn_run(&g, 1, 1);
+	}
+	emit("knock", "filler-flood", &g);
+
+	/* a knock ended by tagged REAC, and the wire listened to again once the tags stop */
+	g.n = 0;
+	kn_step(&g, 600, 0);
+	kn_run(&g, 1, 300);
+	kn_step(&g, 1, 1);
+	kn_run(&g, 1, 1);
+	kn_step(&g, 1, 0);
+	kn_step(&g, 600, 0);
+	kn_run(&g, 1, 1);
+	emit("knock", "trunk", &g);
+
+	/* a trunk before any knock: a frame heard on it is a VLAN's, and the half second is
+	 * counted from the end of the tags */
+	g.n = 0;
+	kn_step(&g, 100, 1);
+	kn_step(&g, 1, 1);
+	kn_heard(&g, 1, 1, 0x1234, CONTROL, 628);
+	kn_step(&g, 500, 0);
+	kn_step(&g, 1, 0);
+	kn_run(&g, 1, 1);
+	kn_step(&g, 498, 0);
+	kn_run(&g, 1, 1);
+	emit("knock", "trunk-first", &g);
 }
 
 int main(int argc, char **argv)
@@ -1010,10 +1456,13 @@ int main(int argc, char **argv)
 	}
 	gen_pin();
 	gen_headamp();
+	gen_saved();
 	gen_rate();
 	gen_role();
 	gen_qdisc();
 	gen_link();
 	gen_segconf();
+	gen_ear();
+	gen_knock();
 	return g_failed;
 }
