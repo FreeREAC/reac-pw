@@ -105,6 +105,7 @@
 #include "reac_wake.h"       /* waking a box that DROPPED, which no frame can do */
 #include "reac_served_mark.h" /* the alias that tells the host a NIC is a REAC wire */
 #include <reac/transport/reac_carrier.h>    /* is there a cable in this interface */
+#include "reac_headamp_store.h" /* the preamp values, kept over a restart */
 #include "reac_node_recover.h" /* what to do about a node we built that is not there */
 
 #include <pipewire/pipewire.h>
@@ -162,6 +163,11 @@ static struct reac_segconf g_segconf;
 
 /* EVERY PHYSICAL PORT THIS DAEMON TOUCHES, and whether it may send (reac_port_table.h). */
 static struct reac_ptab g_ports;
+
+/* THE PREAMP VALUES A CLIENT SET, for each segment, kept over a re-open and a restart of
+ * the daemon (reac_headamp_store.h). NULL under REACPW_NO_HEADAMP: a daemon told to leave
+ * the preamps alone neither uses the stored values nor writes them. */
+static struct reac_headamp_stores *g_headamp_stores;
 
 /* THE DAEMON'S OWN ROW ON THE GRAPH (spec amendment 2026-09-16 third, §B). One node, no
  * ports, every segment in its props — derived from the tables below on a 500 ms tick and
@@ -2098,6 +2104,14 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 		int catchup_max_slots = g_knob_catchup_max_slots;   /* checked at the door */
 		int rate_match_off = reac_conf_flag("REACPW_RATE_MATCH", REAC_RATE_MATCH_DEFAULT)
 		                     ? 0 : -1;
+		/* THE BOX RECEIVES THE SCENE IT HAD. The values a client set on each box are with
+		 * the pacer before the first establishment, so a restart changes nothing at the
+		 * preamps of a box that was here, and another box is sent none of them. Asked for
+		 * HERE and nowhere else: only a master commands them. */
+		struct reac_headamp_store *ha_store =
+			reac_headamp_stores_get(g_headamp_stores, c->tx_if);
+		struct reac_headamp_bank ha;
+		reac_headamp_store_start(ha_store, c->headamps, c->n_headamps, &ha);
 		struct reac_sink_cfg scfg = { .ifname = c->tx_if,
 		                              /* The graph filter is DEFERRED until a box is
 		                               * recognized (reac_sink_node_new leaves it at 0
@@ -2111,8 +2125,8 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 	                               * obeyed as given (see reac_master.h). */
 	                              .pace_code = c->mixer->pace_code,
 		                              .inst = c->inst_name, .label = NULL,
-		                              .headamps = c->n_headamps ? c->headamps : NULL,
-		                              .n_headamps = c->n_headamps,
+		                              .headamps = &ha,
+		                              .headamp_store = ha_store,
 		                              /* #75: the discipline is the DEFAULT since 0.5.0.
 		                               * REACPW_CLOCK_FOLLOW=0 opts out and gets
 		                               * the free-run, which is then REPORTED rather than
@@ -2245,6 +2259,10 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 		        "event-driven establishment: probing until the box's "
 		        "cold-connect (cdea 04 03) arrives; FSM/RX transcript on "
 		        "stderr\n", c->tag, c->mixer->display, c->tx_if);
+		if (ha.n)
+			fprintf(stderr, "reac-pw: %shead-amp values are stored for %d box%s: each box "
+			        "is sent its own, and any other box none of them\n",
+			        c->tag, ha.n, ha.n == 1 ? "" : "es");
 		if (c->n_headamps) {
 			/* Say which of the two policies is actually running. An operator
 			 * reading "armed" cannot otherwise tell whether the wire will refresh
@@ -2418,7 +2436,8 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 						.inst = c->inst_name,
 						.label = bm ? bm->display : NULL,
 						.rate_match_off = -1,
-						.upstream_ring = &L->tx_ring };
+						.upstream_ring = &L->tx_ring,
+						.upstream_quantum = &L->slave.graph_quantum };
 					L->sink = reac_sink_node_new(loop, &L->tx_ring, &ucfg);
 					/* ONE TEXT FOR BOTH CALLERS. What reac-playback carries is
 					 * the upstream we send — the box master's outputs on a join,
@@ -2460,6 +2479,8 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 		/* Before any source node is built (the deferred autodetect path builds them
 		 * from this same cfg), so every rebuild carries the clock door. */
 		L->src_cfg.pacer = reac_sink_node_pacer(L->sink);
+		reac_pacer_launch_queue_bypass(L->src_cfg.pacer,
+		                               reac_ptab_may_pass_queue(&g_ports, L->cfg.tx_if));
 		L->src_cfg.pace_trim = reac_sink_node_pace_trim(L->sink);
 		L->src_cfg.clock_ref = resolve_clock_ref();
 	}
@@ -5584,6 +5605,13 @@ static void ports_segment(const char *name, struct reac_ptab_segment *out)
 	out->enrolled = L->sink && reac_sink_node_recognized_box(L->sink) != NULL;
 }
 
+static void ports_past_queue(const char *name, int allowed)
+{
+	const struct listener *L = hearing_listener(&g_hear, name);
+	if (L && L->sink)
+		reac_pacer_launch_queue_bypass(reac_sink_node_pacer(L->sink), allowed);
+}
+
 /* Every interface that exists, and every port the conf names. An ignored one is left exactly
  * as found, unless the operator asked for it to be silent. */
 static void hearing_ports_see(struct hearing *h, uint64_t now)
@@ -5704,7 +5732,8 @@ static int hearing_start(struct hearing *h, struct pw_loop *loop, struct listene
 	/* EVERY PORT IS HELD SILENT NOW, before a VLAN is minted or a listener opened on it. */
 	own_macs_read();
 	reac_ptab_open(&g_ports, &(struct reac_ptab_host){
-		.loop = loop, .conf = &g_segconf, .own = &g_own_macs, .segment = ports_segment });
+		.loop = loop, .conf = &g_segconf, .own = &g_own_macs, .segment = ports_segment,
+		.past_queue = ports_past_queue });
 	hearing_ports_see(h, now);
 	reac_ptab_poll(&g_ports, now);
 	/* THE DECLARED SEGMENTS: a trunk's list minted cold now (reac-pw#99); a [segment]
@@ -6270,6 +6299,15 @@ static int numeric_knobs_door(void)
 	return bad ? 2 : 0;
 }
 
+/* Before: called by the main loop every 200 ms.
+ * After:  the preamp values that changed are on their way to the disk; nothing waited. */
+static void on_headamp_store_timer(void *data, uint64_t expirations)
+{
+	(void)data;
+	(void)expirations;
+	reac_headamp_stores_tick(g_headamp_stores, monotonic_ns());
+}
+
 /* THE OTHER SIDE OF DISCOVERY AND PUBLISH: libreac reads no environment of its own
  * (libreac's 2026-09-17-tunables-api-and-shared-refusal-codes)
  * — every REACPW_* / REAC_* knob that used to be a bare getenv INSIDE reac_master.c,
@@ -6405,6 +6443,12 @@ int main(int argc, char **argv)
 	 * itself is resolved here (same table, same cli>env>conf precedence as
 	 * everything above) and pushed in before the transport starts. */
 	push_libreac_tunables();
+	if (!reac_knobs_resolve_flag("REACPW_NO_HEADAMP", 0)) {
+		char dir[PATH_MAX];
+		reac_headamp_saved_dir(dir, sizeof dir, getenv("STATE_DIRECTORY"),
+		                       getenv("XDG_STATE_HOME"), getenv("HOME"));
+		g_headamp_stores = reac_headamp_stores_new(dir);
+	}
 
 	/* THE ONE OVERRIDE, READ BEFORE ANY DECISION IS TAKEN. Every question about a
 	 * segment's role or whether to touch it at all is asked of this, so it has to be
@@ -6623,7 +6667,20 @@ int main(int argc, char **argv)
 		pw_loop_update_timer(loop, rate_timer, &first, &interval, false);
 	}
 
+	struct spa_source *store_timer =
+		g_headamp_stores ? pw_loop_add_timer(loop, on_headamp_store_timer, NULL) : NULL;
+	if (store_timer) {
+		struct timespec first = { 0, 200 * 1000000L };
+		struct timespec interval = { 0, 200 * 1000000L };
+		pw_loop_update_timer(loop, store_timer, &first, &interval, false);
+	}
+
 	pw_main_loop_run(g_loop);
+
+	/* BEFORE THE ENGINES CLOSE: the pacers are threads of their own and still run, so a
+	 * slow disk here costs the box nothing. */
+	reac_headamp_stores_close(g_headamp_stores, REAC_HEADAMP_STORE_EXIT_MS);
+	g_headamp_stores = NULL;
 
 	hearing_stop(&g_hear);
 	reac_roster_node_destroy(g_roster_node);

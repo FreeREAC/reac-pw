@@ -9,7 +9,7 @@
 # and links against the system libpipewire-0.3 / libspa-0.2 (Fedora pipewire-devel).
 
 project('reac-pw', 'c',
-  version: '1.0.45',
+  version: '1.0.46',
   license : 'GPL-3.0-or-later',
   default_options : ['c_std=c11', 'warning_level=2', 'buildtype=debugoptimized'])
 
@@ -111,7 +111,9 @@ m_dep        = cc.find_library('m', required : false)
 # >=1.12.0 SINCE the hardware launch (reac-pw#98): reac_etf_qdisc_install_offload/_offloaded and
 # reac_pacer_launch_stamps_arm/reac_pacer_launch_stamps, and the pacer socket's SO_PRIORITY.
 # >=1.12.3 SINCE 1.0.45: libreac's soname is 1 for good, so the floor names the release.
-libreac_dep = dependency('libreac', version : '>=1.12.3', required : true)
+# >=1.13.0 SINCE 1.0.46: a head-amp command names its box (reac_pacer_headamp_set and
+# reac_headamp_pack take the MAC) and the pacer starts from a bank, one table for each box.
+libreac_dep = dependency('libreac', version : '>=1.13.0', required : true)
 
 # libreac-transport (2026-09-11-reac-transport-library): the sockets,
 # SCHED_FIFO pacer, RT threads, VLAN/topology scan, ring and segment lock that used to be
@@ -135,7 +137,7 @@ libreac_dep = dependency('libreac', version : '>=1.12.3', required : true)
 # this build allocates one.
 # >=1.10.0 SINCE 1.0.42: reac_etf_qdisc_stats_read's dump walker stops at the bytes recv() returned
 # (an unpadded last message no longer walks the stale buffer); the health line reads through it.
-libreac_transport_dep = dependency('libreac-transport', version : '>=1.12.3', required : true)
+libreac_transport_dep = dependency('libreac-transport', version : '>=1.13.0', required : true)
 
 # A sibling libreac checkout's transport/src — dev-only, for the one spot that needs the
 # door's actual SOURCE rather than its installed header (bench_hotpath's #include trick).
@@ -149,7 +151,7 @@ libreac_transport_srcdir = get_option('libreac_transport_srcdir')
 #     old checkout reports its own old version. `meson subprojects update`, or
 #     just remove subprojects/libreac and reconfigure.
 # The RPM (--wrap-mode=nofallback) has no fallback to take, so its floor is the
-# spec's BuildRequires: pkgconfig(libreac) >= 1.12.3 — keep the two in step.
+# spec's BuildRequires: pkgconfig(libreac) >= 1.13.0 — keep the two in step.
 # (That line said 0.5.0 while the spec said 0.6.0: the reminder to keep them in
 # step was itself out of step, which is why the number now appears in a comment
 # that is checked against the spec whenever either moves.)
@@ -181,6 +183,8 @@ reac_pw_src = [
   'src/reac_node_recover.c',
   'src/reac_headamp_prop.c',
   'src/reac_headamp_state.c',
+  'src/reac_headamp_saved.c',
+  'src/reac_headamp_store.c',
   'src/reac_rate_cfg.c',
   'src/reac_role_cfg.c',
   'src/reac_sink_format.c',
@@ -289,7 +293,8 @@ rt_plane_objs_common = [
   'src/reac_knobs.c', 'src/reac_box_pin.c', 'src/reac_rx_bind.c', 'src/reac_watch.c',
   'src/reac_wake.c', 'src/reac_knock_wire.c', 'src/reac_link_owner.c',
   'src/reac_empty_master.c', 'src/reac_node_recover.c', 'src/reac_headamp_prop.c',
-  'src/reac_headamp_state.c', 'src/reac_rate_cfg.c', 'src/reac_role_cfg.c',
+  'src/reac_headamp_state.c', 'src/reac_headamp_saved.c', 'src/reac_headamp_store.c',
+  'src/reac_rate_cfg.c', 'src/reac_role_cfg.c',
   'src/reac_sink_format.c', 'src/reac_node_ensure.c', 'src/reac_node_graph.c',
   'src/reac_knock_credit.c', 'src/reac_box_row.c', 'src/reac_lat.c', 'src/reac_gain.c',
   'src/reac_qdisc.c', 'src/reac_link_alias.c', 'src/reac_nl.c', 'src/reac_served_mark.c',
@@ -322,6 +327,16 @@ sink_dropped = executable('test_reac_sink_dropped',
 foreach c : ['upstream-ring', 'pacer-ring']
   test('reac_sink_dropped_' + c, sink_dropped, args : [c], suite : 'rt-planes',
     env : ['ASAN_OPTIONS=detect_leaks=0', 'UBSAN_OPTIONS=halt_on_error=1'])
+endforeach
+# The level loop of a sink that feeds a slave's upstream ring, closed in virtual time: the
+# depth it steers by is that ring's, whatever the wire's rate is against the graph's.
+sink_upstream_level = executable('test_reac_sink_upstream_level',
+  ['tests/test_reac_sink_upstream_level.c', 'src/reac_source_node.c'] + rt_plane_objs_common,
+  include_directories : src_inc,
+  dependencies : rt_plane_deps)
+foreach ppm : ['0', '60', '-60']
+  test('reac_sink_upstream_level_' + ppm, sink_upstream_level, args : [ppm],
+    suite : 'rt-planes')
 endforeach
 # The head-amp door when one write carries more cells than the sender queues between two
 # frames. The real door (the test includes the sink node): a cell is asserted only when the
@@ -395,7 +410,7 @@ import('pkgconfig').generate(
   description : 'reac-pw facts headers (head-amp property prefix and the protocol numbers)',
   version : meson.project_version(),
   subdirs : 'reac-pw',
-  requires : 'libreac >= 1.12.3',
+  requires : 'libreac >= 1.13.0',
   install_dir : get_option('datadir') / 'pkgconfig')
 
 # --- the devel package ships the headers a consumer pins (reac-pw#108) ------
@@ -760,6 +775,8 @@ qdisc_test = executable('test_reac_qdisc',
                '-Wl,--wrap=reac_etf_qdisc_remove',
                '-Wl,--wrap=reac_etf_qdisc_install_offload',
                '-Wl,--wrap=reac_etf_qdisc_offloaded',
+               '-Wl,--wrap=reac_pacer_launch_queue_stale',
+               '-Wl,--wrap=reac_pacer_launch_queue_renewed',
                '-Wl,--wrap=reac_qdisc_hw_capable',
                '-Wl,--wrap=if_nametoindex'],
   dependencies : [libreac_dep, libreac_transport_dep])
@@ -1364,6 +1381,21 @@ test('reac_headamp_refusal_is_visible',
   is_parallel : false,
   args : [reac_pw_exe],
   timeout : 180)
+
+# --- whole-binary: the preamp values survive a restart of the daemon -------------------
+#
+# libreac's fake_box is the far end and the wire is what is read. Four parts, each a test:
+# the box is sent its values after a stop and after a crash; another box of the same model in
+# its place is sent none of them, live and after a restart; the configured table against the
+# stored one; files that must be refused, no state directory, and the knob that sends nothing.
+foreach part : ['restart', 'another-box', 'configured', 'refused']
+  test('reac_headamp_kept_' + part,
+    find_program('tests/headamp-kept-over-a-restart.sh'),
+    suite : 'netns',
+    is_parallel : false,
+    args : [reac_pw_exe, fake_box_path, part],
+    timeout : 180)
+endforeach
 
 # --- the namespace tests are a SUITE, and the rpm runs that suite one at a time -------
 #
@@ -1975,6 +2007,24 @@ headamp_state_test = executable('test_reac_headamp_state',
   include_directories : src_inc,
   dependencies : [libreac_dep, libreac_transport_dep, threads_dep, m_dep, spa_dep])
 test('reac_headamp_state', headamp_state_test)
+
+# --- unit tests: the preamp values over a restart of the daemon ------------------
+# reac_headamp_saved: the text one segment's values are kept in (every text the daemon does
+# not write itself is refused, whole, with its reason) and who wins, stored or configured.
+# reac_headamp_store: the disk. When a write starts, that the main loop does not wait for a
+# disk that stops, and what a disk that fails, a file that is not ours and no directory do.
+headamp_saved_test = executable('test_reac_headamp_saved',
+  ['tests/test_reac_headamp_saved.c', 'src/reac_headamp_saved.c',
+   'src/reac_headamp_state.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, libreac_transport_dep, spa_dep])
+test('reac_headamp_saved', headamp_saved_test)
+headamp_store_test = executable('test_reac_headamp_store',
+  ['tests/test_reac_headamp_store.c', 'src/reac_headamp_store.c',
+   'src/reac_headamp_saved.c', 'src/reac_headamp_state.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, libreac_transport_dep, threads_dep, spa_dep])
+test('reac_headamp_store', headamp_store_test)
 
 # --- unit test: the LIVE head-amp control handoff (#203) -----------------------
 # The lock-free SPSC command ring + drain that carries a per-channel change from

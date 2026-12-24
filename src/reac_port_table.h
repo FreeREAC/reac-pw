@@ -39,6 +39,9 @@ struct reac_ptab_host {
 	struct reac_segconf *conf;
 	const struct reac_own_macs *own;
 	void (*segment)(const char *name, struct reac_ptab_segment *out);
+	/* What reac_ptab_may_pass_queue answers for this segment now. Said before a drop is
+	 * installed, and again after one is taken off. */
+	void (*past_queue)(const char *name, int allowed);
 };
 
 /* One VLAN silenced on its own, while the rest of the port goes on. */
@@ -80,7 +83,7 @@ struct reac_ptab {
 	int open;
 	struct reac_ptab_host host;
 	struct reac_ptab_port port[REAC_PTAB_MAX];
-	struct { char name[16]; int port; uint16_t vid; int ifindex; } seg[REAC_PTAB_SEGMENTS];
+	struct { char name[16]; int port; uint16_t vid; int ifindex, drop_on; } seg[REAC_PTAB_SEGMENTS];
 	int n_seg;
 	unsigned polls;
 	int full_said;
@@ -113,6 +116,10 @@ void reac_ptab_heard(struct reac_ptab *ps, const char *ifname, const uint8_t mac
 /* May anything of ours transmit on this segment? 0 while its port is listening, when the
  * port or this VLAN is a Listener, and when the port could not be guarded at all. */
 int  reac_ptab_may_send(struct reac_ptab *ps, const char *ifname);
+/* May its master send past the launch queue, when the queue refuses because the system
+ * clock was set back (libreac reac_pacer_launch_queue_bypass)? Not while a drop is on: a
+ * frame past the queue is past the drop. */
+int  reac_ptab_may_pass_queue(struct reac_ptab *ps, const char *ifname);
 /* Is this segment a Listener: to be served as a tap and never driven? */
 int  reac_ptab_silent(struct reac_ptab *ps, const char *ifname);
 /* Is the kernel dropping what this port is asked to send? */

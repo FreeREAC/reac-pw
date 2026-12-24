@@ -57,20 +57,23 @@ yields the shape, the address, the travel, what is asserted, and why a write was
 | `reac.headamp.caps` | `phantom,pad,sens` | the capability tokens a client builds its rows from |
 | `reac.headamp.base` | decimal, or `none` | the box's announced chassis strap — the wire address of its first input |
 | `reac.headamp.sens.max` | decimal (`55`) | the top step of the sens travel. A client renders the range it receives; a model with a different travel needs no new client |
-| `reac.headamp.asserted` | `ch:param=value,...`, `""` when nothing is set | the cells **this daemon** is putting on the wire, `param` being `0` phantom, `1` pad, `2` sens |
+| `reac.headamp.asserted` | `ch:param=value,...`, `""` when nothing is set | the cells **this daemon** sends the box that is there, the stored and the configured ones too, `param` being `0` phantom, `1` pad, `2` sens |
 | `reac.headamp.state` | `applied` \| `unavailable` | whether this segment has preamps reac-pw can address at all |
 | `reac.headamp.refused` | `none` \| `no-box` \| `box-master` \| `no-base` \| `bad-key` \| `out-of-range` | why a write does not reach the wire |
 
 `asserted` is a readback of **our** assertions, never a report from the box: the protocol has
 no head-amp readback in the other direction, so nothing on the wire ever confirms a cell.
-It outlives a box drop, because it is exactly the table reac-pw replays at the next
-establishment — the one mechanism that restores 48 V after a power-cycle.
+It outlives a box drop, because it is exactly the table reac-pw replays at the box's next
+establishment — the one mechanism that restores 48 V after a power-cycle, and after a
+restart of the daemon ([ENV-KNOBS.md](ENV-KNOBS.md#what-the-daemon-keeps)). The table belongs
+to the box, by its MAC: when another box joins, the property changes to that box's cells,
+and before any box has joined it holds the configured ones.
 
 The refusal codes, and which are standing facts:
 
 | code | it means | standing? |
 |---|---|---|
-| `no-box` | no model is recognised, so there are no preamps to address | yes, until a box enrols |
+| `no-box` | no model is recognised, or no box has joined yet, so there are no preamps to address and no box to keep a value for | yes, until a box enrols |
 | `box-master` | the box's REAC Mode switch is on M. Its preamps are configured through its serial port and no head-amp record exists on that wire in either direction | yes, for that segment |
 | `no-base` | a box, but no announced chassis strap. There is no wire address, and `0` is not a safe guess — it addresses an S-1608's preamps 32 slots low, silently | yes, until the strap arrives |
 | `bad-key` | the key does not address a cell: a non-numeric channel, no `.` after it, an unknown param name | no — only an arriving write produces it |

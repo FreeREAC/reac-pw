@@ -35,6 +35,7 @@ pacer live in libreac and libreac-transport; reac-pw links them (`README.md`).
 | environment variables (`REAC_*`, `REACPW_*`, `HOME`) | `src/reac_knobs.c`, `src/reac_segconf.c` | the local user / the user's service manager | yes |
 | command line: `--box MODEL[:LABEL]`, `--live`, `--tx`, `--rate`, `--role`, `--src-mac`, `--headamp`, `--set KEY=VALUE`, ... | `src/main.c`, `src/reac_box_pin.c`, `src/reac_knobs.c` | the local user who starts it | yes |
 | `--pcap FILE` (offline replay) | libreac-transport's pcap source | whoever supplied the file | **no** |
+| `headamp-<interface>` in the state directory: the stored preamp values | `src/reac_headamp_saved.c` | the local user (the daemon writes it) | treated as untrusted text, refused whole |
 | `/proc/self/status`, `/proc/self/uid_map`, `/proc/net/unix` | `src/main.c` | the kernel | yes |
 | the box-model table | libreac (compiled in) | the packager | yes |
 
@@ -57,6 +58,12 @@ The user's own files, environment and command line are inside the boundary.
   `0..REAC_HEADAMP_SENS_MAX` (sens) is `out-of-range`. The parser never writes past the cell
   capacity it is given. A refused cell reaches no send table. Refusals are published on
   `reac.headamp.refused`.
+- **Stored head-amp values** (`src/reac_headamp_saved.c`, `src/reac_headamp_store.c`): a value
+  set on a box is sent again to the source MAC it was set on, and to no other, so a box put in
+  another's place gets no 48 V it was not given. The MAC is not authentication: a sender that
+  uses that box's MAC, and answers as it does, is sent its values. The file is refused whole
+  unless it is byte for byte what the daemon writes, its CRC-32 included; that catches
+  damage, not a user of the account who writes a file with a right checksum.
 - **Rate writes** (`src/reac_rate_cfg.c`): the first `reac.cfg.rate` value must be an Int or a
   Float with a nearest integer in `int` range; `reac_rate_cfg_decide` refuses a slave, any rate
   off the closed list 44100/48000/96000, and any rate the segment cannot drive, each with its
@@ -98,6 +105,7 @@ Harnesses are in `fuzz/` (libFuzzer, ASan and UBSan; `fuzz/README.md`), run in C
 | untrusted input | harness |
 |---|---|
 | `reac.headamp.*` Props write | `fuzz_headamp` |
+| stored preamp values, and the configured table beside them | `fuzz_saved` |
 | `reac.cfg.rate` Props write and its decision | `fuzz_rate` |
 | `reac.cfg.role` Props write and its answer | `fuzz_role` |
 | `reac-pw.conf` and drop-ins, declared VLANs (text parser) | `fuzz_segconf` |

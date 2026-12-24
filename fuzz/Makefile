@@ -16,20 +16,20 @@
 #   make -C fuzz fuzz-coverage            the coverage witness: llvm-cov over the corpus, held
 #                                         to fuzz/coverage-floor.txt and to every check
 #   make -C fuzz fuzz-static              each harness linked fully static, over its corpus; the
-#                                         two that link libreac only with FUZZ_LIBREAC
+#                                         three that link libreac only with FUZZ_LIBREAC
 #   make -C fuzz fuzz-corpus              write fuzz/corpus/ again from fuzz/gen-corpus.c;
 #                                         fuzz-corpus-check: the tree's corpus is what it writes
 #
 # FUZZ_LIBREAC=<libreac source tree>, a path from the top of this tree, compiles libreac into
-# the port ear and the knock in place of the installed package (fuzz/build.sh).
+# the harnesses that link it in place of the installed package (fuzz/build.sh).
 ROOT          := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))..)
 FUZZ_CC       ?= clang
 FUZZ_TIME     ?= 60
 FUZZ_BUILD    := build/fuzz
-HARNESSES     := segconf pin headamp rate role qdisc link ear knock
+HARNESSES     := segconf pin headamp saved rate role qdisc link ear knock
 FUZZ_LIBREAC  ?=
-# libreac's package has no static library: without its source, ear and knock have no static build
-STATIC        := $(if $(FUZZ_LIBREAC),$(HARNESSES),$(filter-out ear knock,$(HARNESSES)))
+# libreac's package has no static library: without its source, three have no static build
+STATIC        := $(if $(FUZZ_LIBREAC),$(HARNESSES),$(filter-out saved ear knock,$(HARNESSES)))
 LLVM_COV      ?= llvm-cov
 LLVM_PROFDATA ?= llvm-profdata
 LLVM_READELF  ?= llvm-readelf

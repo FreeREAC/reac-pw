@@ -172,13 +172,13 @@ int main(void)
 	CHK(strcmp(reac_rival_refusal(REAC_RIVAL_BOX), "rival-master-box") == 0);
 	CHK(strcmp(reac_rival_refusal(REAC_RIVAL_UNKNOWN), "rival-master-unknown") == 0);
 
-	/* §3b: "present, not joining" is a REFUSAL THE OPERATOR MUST SEE. A REAC box
-	 * cold-connects only on link-up, so a box heard but never joining sits there
-	 * forever — waiting is not a remedy, bouncing its link is. */
-	CHK(strcmp(reac_segment_refusal(REAC_RIVAL_NONE, 1, 1, 0), "box-present-not-joining") == 0);
+	/* "present, not joining" is RETIRED (arbitration spec §6 Q4, measured 2026-12-03): a
+	 * box heard while we probe is woken by our completed scene push, no link bounce, so
+	 * it is a master still probing and not a refusal. A rival is the only refusal. */
+	CHK(strcmp(reac_segment_refusal(REAC_RIVAL_NONE, 1, 1, 0), "none") == 0);
 	/* Joined: nothing is refused. */
 	CHK(strcmp(reac_segment_refusal(REAC_RIVAL_NONE, 1, 1, 3), "none") == 0);
-	/* A silent wire is not this fault — there is no box to bounce. */
+	/* A silent wire refuses nothing. */
 	CHK(strcmp(reac_segment_refusal(REAC_RIVAL_NONE, 1, 0, 0), "none") == 0);
 	/* Established: not probing, so not this state whatever the counters say. */
 	CHK(strcmp(reac_segment_refusal(REAC_RIVAL_NONE, 0, 1, 0), "none") == 0);

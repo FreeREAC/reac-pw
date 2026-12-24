@@ -41,6 +41,7 @@
 
 #include <reac/reac_ctrl.h>   /* REAC_HEADAMP_MAX_CH, REAC_HEADAMP_SENS_MAX */
 #include <reac/reac_ctrlblk.h> /* REAC_HEADAMP_NPARAMS */
+#include <reac/reac_headamp_bank.h> /* struct reac_headamp_cells */
 #include "reac_facts_pw.h"   /* the protocol's numbers, from their one declaration */
 
 /* The READ-side node properties, published on the SAME master sink node
@@ -98,37 +99,22 @@ enum reac_headamp_refuse reac_headamp_cfg_decide(int box_master, int channels, i
  * reac_headamp_cfg_decide accepts, UNAVAILABLE otherwise. */
 const char *reac_headamp_cfg_state(int box_master, int channels, int base);
 
-/* WHAT THIS DAEMON IS ASSERTING. A mirror, on the MAIN LOOP, of the cells the
- * door has accepted and handed to the pacer's send table. It is not a second
- * ledger: the pacer's table is written from this same accepted-cell stream and
- * from nowhere else, so the two cannot disagree — this one exists because the
- * pacer's copy is owned by the RT thread and cannot be read to compose a
- * property. `set` is what distinguishes a deliberate 0 from an untouched cell,
- * exactly as reac_headamp_tx does. */
-struct reac_headamp_asserted {
-	uint8_t value[REAC_HEADAMP_MAX_CH][REAC_HEADAMP_NPARAMS];
-	uint8_t set[REAC_HEADAMP_MAX_CH][REAC_HEADAMP_NPARAMS];
-};
-
-/* Empty the table (nothing asserted). */
-void reac_headamp_asserted_init(struct reac_headamp_asserted *t);
-
-/* Record one accepted cell. Returns 0, or -1 on a bad ch/param/value — the same
- * bounds reac_headamp_tx_set applies, so a cell this refuses is one the send
- * table would have refused too. */
-int reac_headamp_asserted_set(struct reac_headamp_asserted *t, uint8_t ch,
-                              uint8_t param, uint8_t value);
-
 /* The longest string reac_headamp_asserted_render can produce, NUL included:
  * every cell as "<ch>:<param>=<value>" (2+1+1+1+2 = 7) plus a separator. */
 #define REAC_HEADAMP_ASSERTED_MAX \
 	(REAC_HEADAMP_MAX_CH * REAC_HEADAMP_NPARAMS * 8 + 1)
 
-/* Render the set cells as the compact list spec §3a rules — "34:0=1,34:2=52",
+/* WHAT THIS DAEMON IS ASSERTING, as text. The table is the caller's copy of what the
+ * pacer sends to one box (reac_headamp_bank_cells): the pacer's own is the RT thread's and
+ * cannot be read to compose a property, and the copy is written from the same accepted
+ * cells and from nowhere else, so the two cannot disagree. `set` is what distinguishes a
+ * deliberate 0 from an untouched cell, exactly as in reac_headamp_tx.
+ *
+ * Render the set cells as the compact list spec §3a rules — "34:0=1,34:2=52",
  * ch:param=value in decimal, ascending by channel then param, and the empty
  * string when nothing is set. snprintf convention: returns the length that WOULD
  * have been written, and always NUL-terminates within buflen > 0. */
-size_t reac_headamp_asserted_render(const struct reac_headamp_asserted *t,
+size_t reac_headamp_asserted_render(const struct reac_headamp_cells *t,
                                     char *buf, size_t buflen);
 
 #endif /* REAC_HEADAMP_STATE_H */

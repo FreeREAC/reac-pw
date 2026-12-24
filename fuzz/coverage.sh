@@ -45,6 +45,9 @@ funcs() {
 	pin) echo src/reac_box_pin.c :: reac_box_pin_parse ;;
 	headamp) echo src/reac_headamp_prop.c :: value_pod_to_byte param_name_to_id parse_key \
 		value_in_range reac_headamp_prop_parse reac_headamp_prop_parse_result ;;
+	saved) echo src/reac_headamp_saved.c src/reac_headamp_state.c :: crc32_of number word cells \
+		nibble box_mac reac_headamp_saved_parse reac_headamp_saved_render \
+		reac_headamp_saved_configure reac_headamp_asserted_render ;;
 	rate) echo src/reac_rate_cfg.c :: reac_rate_refuse_code reac_rate_is_closed reac_rate_bit \
 		reac_rate_best_drivable reac_rate_drivable_csv reac_rate_cfg_decide value_pod_to_hz \
 		reac_rate_prop_parse ;;
