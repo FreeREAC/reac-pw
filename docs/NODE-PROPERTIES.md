@@ -68,6 +68,7 @@ yields the shape, the address, the travel, what is asserted, and why a write was
 | `reac.headamp.asserted` | `ch:param=value,...`, `""` when nothing is set | the cells **this daemon** sends the box that is there, the stored and the configured ones too, `param` being `0` phantom, `1` pad, `2` sens |
 | `reac.headamp.state` | `applied` \| `unavailable` | whether this segment has preamps reac-pw can address at all |
 | `reac.headamp.refused` | `none` \| `no-box` \| `box-master` \| `no-base` \| `bad-key` \| `out-of-range` | why a write does not reach the wire |
+| `omx.caps` | a JSON object, `""` with no box | the box's preamps in the console's node-capabilities format: its key and model, the number of inputs, the capture node they arrive on, and the range of phantom, pad and gain in dB. A box with no outputs has it on its capture node |
 
 `asserted` is a readback of **our** assertions, never a report from the box: the protocol has
 no head-amp readback in the other direction, so nothing on the wire ever confirms a cell.

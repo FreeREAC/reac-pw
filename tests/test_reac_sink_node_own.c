@@ -26,7 +26,7 @@
 static int g_updates;                  /* pw_stream_update_properties calls */
 static int g_param_updates;            /* pw_stream_update_params calls */
 static char g_last_key[MAXREC][64];    /* the merged view: key -> last value seen */
-static char g_last_val[MAXREC][128];
+static char g_last_val[MAXREC][REAC_NODE_CAPS_MAX];   /* omx.caps is the longest */
 static int g_n_last;
 
 static void rec_reset(void)
@@ -167,6 +167,14 @@ static int test_badge_of_a_granted_box(void)
 	CHK(rec_get(REAC_PROP_BOX_MODEL) && strcmp(rec_get(REAC_PROP_BOX_MODEL), "none") != 0);
 	CHK(rec_get(REAC_PROP_BOX_SOURCE) && !strcmp(rec_get(REAC_PROP_BOX_SOURCE), "wire"));
 	CHK(rec_get(REAC_PROP_HEADAMP_CHANNELS) && !strcmp(rec_get(REAC_PROP_HEADAMP_CHANNELS), "32"));
+	/* The box's capabilities ride the same stamp (reac-pw#27): its 32 inputs, on the
+	 * reac-capture this segment builds, keyed by the address it enrolled with. The
+	 * document's fields are read back by value in test_reac_node_caps.c; here the stamp. */
+	const char *caps = rec_get(REAC_PROP_NODE_CAPS);
+	CHK(caps && caps[0] == '{');
+	CHK(strstr(caps, "\"count\":32,"));
+	CHK(strstr(caps, "\"node\":\"reac-capture\""));
+	CHK(strstr(caps, "\"key\":\"reac:00:50:c2:11:22:33\""));
 	/* The shadows the change guard reads follow what was published. */
 	CHK(n->link_state_last == REAC_LINK_ESTABLISHED && n->box_mac_last == 0x0050c2112233ull);
 	CHK(n->box_model_last && n->box_model_last->in_ch == 32 && n->box_model_last->out_ch == 8);
@@ -181,6 +189,7 @@ static int test_badge_of_a_granted_box(void)
 	sink_publish_link_props(n);
 	CHK(g_updates == 2);
 	CHK(!strcmp(rec_get(REAC_PROP_BOX_MAC), "00:50:c2:44:55:66"));
+	CHK(strstr(rec_get(REAC_PROP_NODE_CAPS), "\"key\":\"reac:00:50:c2:44:55:66\""));
 
 	/* A drop since the last look reads DROPPED once, then the state is read again. */
 	atomic_fetch_add(&n->pacer.drops[0], 1);
@@ -200,6 +209,7 @@ static int test_badge_of_a_granted_box(void)
 	CHK(!strcmp(rec_get(REAC_PROP_BOX_MAC), REAC_BOX_MAC_NONE));   /* an address too is cleared */
 	CHK(!strcmp(rec_get(REAC_PROP_BOX_SOURCE), "none"));
 	CHK(!strcmp(rec_get(REAC_PROP_HEADAMP_CHANNELS), "0"));
+	CHK(!strcmp(rec_get(REAC_PROP_NODE_CAPS), ""));   /* the departed box's document is gone */
 	free(n);
 	return 0;
 }
