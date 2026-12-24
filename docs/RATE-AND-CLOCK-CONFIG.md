@@ -14,8 +14,10 @@ segment somebody else is already driving.
 ## The clock
 
 The rate picks the nominal frame period; the clock is what that period is
-disciplined to — a NIC PHC, the PipeWire graph clock when hardware drives it, a
-stagebox fed from a house word clock, or nothing. `REACPW_CLOCK_FOLLOW` and
+disciplined to: a NIC PHC, else the PipeWire graph clock when hardware drives it,
+else the pace a box's frames arrive at, else nothing. That pace comes last because
+the box follows ours, so it only hands our own pace back; a box never sets the
+clock. `REACPW_CLOCK_FOLLOW` and
 `REACPW_CLOCK_REF` (see [ENV-KNOBS.md](ENV-KNOBS.md)) configure it, per segment,
 through the same layered lookup as every other key. One clock master per
 segment; boxes follow it.

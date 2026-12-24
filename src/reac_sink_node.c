@@ -2204,16 +2204,11 @@ static void sink_publish_latency(struct reac_sink_node *n)
  * ppm error. We publish that as a candidate reference rather than adding a second
  * estimator.
  *
- * This is the case the issue exists to encode: reac-pw is the REAC MASTER — it
- * grants, it drives the segment — while being a clock FOLLOWER, because the
- * stagebox is fed from a house word clock and is the rig's clock master. REAC
- * master and clock master are different roles.
- *
- * It is also safe in the ordinary case where the box is slaved to US. Such a box
- * recovers its word clock from our cadence, so its counter slope measured against
- * the host clock is exactly our own applied correction handed back: the loop's
- * residual is identically zero, it parks where it is, and the cadence cannot run
- * away (pinned in libreac's test_reac_pacer_clock).
+ * IT IS THE LAST REFERENCE, AND A BOX NEVER SETS THE CLOCK. A PHC or a sound card that
+ * drives the graph comes before it. The box is slaved to US: it recovers its word clock
+ * from our cadence, so its counter slope measured against the host clock is exactly our
+ * own applied correction handed back. The loop's residual is identically zero, it parks
+ * where it is, and the cadence cannot run away (pinned in libreac's test_reac_pacer_clock).
  *
  * Present only once the master is ESTABLISHED with a box AND reac_rx has actually
  * closed a slope window — ppm_error_milli reads 0 both before the first estimate
