@@ -322,9 +322,8 @@ in the packet rate, never on the wire.
 - **`reac:capture` (source).** Mono-F32 output ports, sized to the recognized
   box's real input width. A non-realtime feeder thread reads, validates and
   decodes frames into a lock-free ring; the only realtime code dequeues one
-  quantum per channel. The node defaults to a **follower** — the DAC/NIC clock
-  drives the graph and PipeWire resamples REAC into it. Set it as the graph
-  **driver** instead to run REAC as the master clock.
+  quantum per channel. The node is always a **follower**: the sound card drives
+  the graph and PipeWire resamples REAC into it.
 - **`reac:playback` (sink, the REAC master).** Mono-F32 input ports; a
   realtime `process()` encodes each 12-sample group and hands it to a
   lock-free TX ring. A dedicated `SCHED_FIFO` pacer thread emits one frame per

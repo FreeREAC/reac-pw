@@ -588,10 +588,11 @@ struct reac_source_node *reac_source_node_new(struct pw_loop *loop,
 		PW_KEY_MEDIA_ROLE, "Production",
 		PW_KEY_NODE_NAME, nodename,
 		PW_KEY_NODE_DESCRIPTION, desc,
-		/* Follower (default): the DAC/PHC drives the graph and PipeWire
-		 * async-resamples our REAC clock into it. To make REAC the graph
-		 * DRIVER instead, add PW_KEY_NODE_DRIVER "true" + a clock rate and
-		 * register a clock source — see NATIVE-REAC-DESIGN.md Section 3.4. */
+		/* ALWAYS A FOLLOWER: the sound card drives the graph and PipeWire
+		 * async-resamples REAC into it. This node never carries
+		 * PW_KEY_NODE_DRIVER: its frames come when a desk or a box sends them,
+		 * at that device's pace and not at all when the wire is silent, and a
+		 * graph driven by them would stop with the wire. */
 		/* NO node.rate. On a filter that was a REQUEST for the graph to run at the
 		 * REAC rate, which an RME-driven graph refuses; the rate that matters is the
 		 * one in our FORMAT below, which the adapter resamples from. */
