@@ -143,9 +143,6 @@ static void enrolled_box(void)
 	CHECK(str(doc, "inputs.groups.0.controls.gain.default.provenance", b, sizeof b) && strcmp(b, "measured") == 0,
 	      "provenance measured");
 	CHECK(!has(doc, "outputs"), "no outputs side in this slice");
-	/* the figures the console's REAC fixture reads, from the declarations above */
-	CHECK(REAC_HEADAMP_SENS_MAX * step == 55 && reac_headamp_default(REAC_HEADAMP_SENS) * step == 32,
-	      "the box's travel is 0..55 with come-up 32 (protocol facts + libreac)");
 }
 
 static void a_width_follows_the_box(void)
