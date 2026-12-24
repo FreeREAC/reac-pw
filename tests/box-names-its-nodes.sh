@@ -19,6 +19,8 @@
 #     would prove nothing.
 #   ARM 2 (a version-3 stagebox registry naming the key "Stage L (S-1608)"): the pair is
 #     reac-capture.stage-l-s-1608, read from $XDG_STATE_HOME/openmixer/stageboxes.json.
+#   Every time, `inputs.node` of the box's omx.caps names the capture node that is on the
+#     graph: a reader finds the box's inputs by that name, so it follows a renamed pair.
 #
 # ISOLATION: as tests/box-0832-enrols.sh — an unprivileged user+net+pid namespace with its
 # own PipeWire on a private runtime dir, the far ends in a NESTED network namespace.
@@ -82,7 +84,8 @@ PID=$!
 sleep 2
 kill -0 $PID 2>/dev/null || { echo "daemon exited early"; tail -5 "$LOG"; exit 91; }
 
-# The capture node(s) THIS daemon publishes for a box: name, segment, box MAC.
+# The capture node(s) THIS daemon publishes for a box: name, segment, box MAC, and the node
+# the segment's omx.caps says the box's inputs are on.
 box_nodes() {
 	pw-dump 2>/dev/null | python3 -c '
 import json,sys
@@ -90,13 +93,19 @@ pid=int(sys.argv[1])
 d=json.load(sys.stdin)
 mine={o["id"] for o in d if o.get("type")=="PipeWire:Interface:Client"
       and int(o["info"]["props"].get("application.process.id",-1))==pid}
-for o in d:
-    if o.get("type")!="PipeWire:Interface:Node": continue
-    p=o["info"]["props"]
-    if int(p.get("client.id",-1)) not in mine or p.get("reac.roster") is not None: continue
+nodes=[o["info"]["props"] for o in d if o.get("type")=="PipeWire:Interface:Node"]
+nodes=[p for p in nodes if int(p.get("client.id",-1)) in mine and p.get("reac.roster") is None]
+caps={}
+for p in nodes:
+    c=p.get("omx.caps")
+    if c:
+        c=c if isinstance(c,dict) else json.loads(c)
+        caps[p.get("reac.segment")]=c["inputs"]["node"]
+for p in nodes:
     n=p.get("node.name","?")
     if not n.startswith("reac-capture"): continue
-    print(n, p.get("reac.segment","(none)"), str(p.get("reac.box.mac","(none)")))
+    print(n, p.get("reac.segment","(none)"), str(p.get("reac.box.mac","(none)")),
+          caps.get(p.get("reac.segment"),"(none)"))
 ' "$PID"
 }
 
@@ -106,7 +115,7 @@ for ifc in "$@"; do
 	got=""
 	for i in $(seq $((SECS * 2))); do
 		got=$(box_nodes | awk -v m="$BOXMAC" '$3 == m')
-		[ -n "$got" ] && break
+		case "$got" in ""|*"(none)") ;; *) break ;; esac   # the nodes and the document
 		sleep 0.5
 	done
 	echo "VISIT $ifc: ${got:-NOTHING}"
@@ -142,6 +151,10 @@ s0=$(echo "$v0" | awk '{print $2}'); s1=$(echo "$v1" | awk '{print $2}')
 [ "$s0" != "$s1" ] || { say "FAIL: both visits read segment '$s0' — the box never moved"; FAIL=1; }
 n0=$(echo "$v0" | awk '{print $1}'); n1=$(echo "$v1" | awk '{print $1}')
 [ "$n0" = "reac-capture.$KEYNAME" ] || { say "FAIL: on a0 the box's node is '$n0', not reac-capture.$KEYNAME"; FAIL=1; }
+for v in "$v0" "$v1"; do
+	[ "$(echo "$v" | awk '{print $4}')" = "$(echo "$v" | awk '{print $1}')" ] || {
+		say "FAIL: omx.caps does not name the capture node that is on the graph: $v"; FAIL=1; }
+done
 [ "$n1" = "$n0" ] || { say "FAIL: the node name followed the interface: '$n0' on a0, '$n1' on a1"; FAIL=1; }
 
 # ---- ARM 2: the registry names the key ------------------------------------------
@@ -152,6 +165,8 @@ r0=$(echo "$A2" | sed -n 's/^VISIT a0: //p')
 [ -n "$r0" ] && [ "$r0" != NOTHING ] || { say "FAIL (registry): the box never reached the graph"; FAIL=1; }
 [ "$(echo "$r0" | awk '{print $1}')" = "reac-capture.stage-l-s-1608" ] || {
 	say "FAIL (registry): the node is '$(echo "$r0" | awk '{print $1}')', not the registry's name reac-capture.stage-l-s-1608"; FAIL=1; }
+[ "$(echo "$r0" | awk '{print $4}')" = "$(echo "$r0" | awk '{print $1}')" ] || {
+	say "FAIL (registry): omx.caps does not name the capture node that is on the graph: $r0"; FAIL=1; }
 
 [ "$FAIL" = 0 ] && say "PASS: the box keeps reac-capture.$KEYNAME across a0 -> a1 (reac.segment $s0 -> $s1), and a registry name renames it to reac-capture.stage-l-s-1608"
 exit $FAIL
