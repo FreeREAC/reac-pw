@@ -57,7 +57,9 @@ p=$(percent $LOOP 1); kill $LOOP
 
 pipewire >"$RT/pipewire.log" 2>&1 &
 for i in $(seq 50); do pw-cli info 0 >/dev/null 2>&1 && break; sleep 0.2; done
-unshare -n sleep 600 & NS=$!; sleep 0.5
+unshare -n sleep 600 & NS=$!
+for i in $(seq 100); do [ "$(cat /proc/$NS/comm 2>/dev/null)" = sleep ] && break; sleep 0.1; done
+[ "$(cat /proc/$NS/comm 2>/dev/null)" = sleep ] || { echo "SKIP: no nested network namespace"; exit 77; }
 ip link add idle0 type veth peer name box0 || { echo "SKIP: cannot add a veth pair here"; exit 77; }
 ip link set box0 netns $NS; ip link set idle0 up
 nsenter -t $NS -n ip link set box0 up

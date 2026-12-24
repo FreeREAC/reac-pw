@@ -178,8 +178,8 @@ arm() {   # arm <tag> <model-token> <iface> [REAC_BOX_CHANNELS to be ignored]
 	ip link add "$ifc" type veth peer name "$peer" || return 90
 	unshare -n -m bash -c 'mount -t sysfs sysfs /sys 2>/dev/null; exec sleep 300' &
 	local nspid=$!
-	for i in $(seq 20); do nsenter -t $nspid -n -m true 2>/dev/null && break; sleep 0.1; done
-	nsenter -t $nspid -n -m true 2>/dev/null || { echo "SKIP: no peer namespace"; return 77; }
+	for i in $(seq 100); do [ "$(cat /proc/$nspid/comm 2>/dev/null)" = sleep ] && break; sleep 0.1; done
+	[ "$(cat /proc/$nspid/comm 2>/dev/null)" = sleep ] || { echo "SKIP: no peer namespace"; return 77; }
 	ip link set "$peer" netns $nspid || return 90
 	ip link set "$ifc" up; nsenter -t $nspid -n -m ip link set "$peer" up
 

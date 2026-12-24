@@ -43,9 +43,9 @@ pipewire >"$RT/pw.log" 2>&1 &
 for i in $(seq 40); do pw-cli info 0 >/dev/null 2>&1 && break; sleep 0.2; done
 pw-cli info 0 >/dev/null 2>&1 || { echo "SKIP: no private PipeWire here"; exit 77; }
 unshare -n sleep 900 & NSPID=$!
-for i in $(seq 20); do nsenter -t $NSPID -n true 2>/dev/null && break; sleep 0.1; done
+for i in $(seq 100); do [ "$(cat /proc/$NSPID/comm 2>/dev/null)" = sleep ] && break; sleep 0.1; done
 peer="nsenter -t $NSPID -n"
-$peer true 2>/dev/null || { echo "SKIP: no nested network namespace"; exit 77; }
+[ "$(cat /proc/$NSPID/comm 2>/dev/null)" = sleep ] || { echo "SKIP: no nested network namespace"; exit 77; }
 for s in all default; do   # the far end answers nothing of its own
 	$peer sh -c "echo 1 > /proc/sys/net/ipv6/conf/$s/disable_ipv6" 2>/dev/null
 done

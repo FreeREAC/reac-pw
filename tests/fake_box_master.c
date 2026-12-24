@@ -49,6 +49,7 @@
 #include <math.h>
 
 #include <arpa/inet.h>
+#include <assert.h>
 #include <errno.h>
 #include <linux/if_packet.h>
 #include <net/ethernet.h>
@@ -111,6 +112,14 @@ struct ear {
 	unsigned long up_frames, up_announce, up_join, up_hb;
 	size_t up_len;
 	double up_t_announce, up_t_join, up_t_hb_first, up_t_hb_last;
+	/* THE BEAT, COUNTED IN FRAMES (beat_step below). */
+	int hole;                          /* the kernel dropped a frame behind one still queued for us */
+	int beat_linked;                   /* the peer claims the link and beat_ctr is its last counter */
+	int beat_whole;                    /* the stretch below began at a beat, and no frame is missing */
+	uint16_t beat_ctr;
+	unsigned long beat_run;            /* frames since the last beat, or since the last gap */
+	unsigned long beat_frames;         /* from one beat to the next, the last whole one */
+	unsigned long beat_longest;        /* the longest stretch without a gap and without a beat */
 	double up_sq[REAC_MAX_CHANNELS], up_pk[REAC_MAX_CHANNELS];
 	unsigned long up_ns; int up_nch;
 	unsigned long flood_frames; double flood_t0, flood_t1; size_t flood_len;
@@ -143,6 +152,58 @@ static double ear_now(void)
 	return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
 }
 
+/* HOW MANY FRAMES THE KERNEL DROPPED ON THIS SOCKET SINCE THE LAST CALL. It drops when the
+ * queue is full, so what is dropped comes after everything still queued.
+ *
+ * PRE:  `fd` is a packet socket. POST: the kernel's count, which this read sets back to 0. */
+static unsigned ear_dropped(int fd)
+{
+	struct tpacket_stats st = { 0, 0 };
+	socklen_t len = sizeof st;
+	int rc = getsockopt(fd, SOL_PACKET, PACKET_STATISTICS, &st, &len);
+	assert(rc == 0 && len == sizeof st);
+	(void)rc;
+	return st.tp_drops;
+}
+
+/* ONE FRAME OF THE PEER, TOWARDS THE LENGTH OF ITS BEAT.
+ *
+ * The daemon beats once per so many FRAMES (reac_slave.h: rate / 12), and it sends one per
+ * frame it hears from us. The SECONDS between two beats therefore say how fast this program
+ * runs, which on a busy machine is any number, and the frames say what the daemon does.
+ *
+ * A STRETCH WITH A FRAME MISSING PROVES NOTHING and is dropped, never estimated. A frame is
+ * missing when the peer's counter jumps ahead, or when our own socket dropped one (e->hole).
+ * A counter that repeats or goes back is NOT a gap: when we are late the daemon sends a frame
+ * on its own time, and our next frame then sets its counter back.
+ *
+ * PRE:  e != NULL; `ctr` is the counter of the frame. `beat`: the frame is a heartbeat.
+ *       `asks`: it is a filler that does not claim the link, so there is no cadence yet.
+ * POST: beat_frames is the length of the last beat heard whole, 0 while there is none;
+ *       beat_longest >= beat_run, which is the length of the open stretch. */
+static void beat_step(struct ear *e, uint16_t ctr, int beat, int asks)
+{
+	assert(e != NULL);
+	int linked = !asks && !e->hole;
+	if (!linked || !e->beat_linked || (int16_t)(ctr - e->beat_ctr) > 1) {
+		e->beat_run = 0;
+		e->beat_whole = 0;
+	} else {
+		e->beat_run++;
+	}
+	e->beat_linked = linked;
+	e->beat_ctr = ctr;
+	if (e->beat_run > e->beat_longest)
+		e->beat_longest = e->beat_run;
+	if (beat) {
+		if (e->beat_whole)
+			e->beat_frames = e->beat_run;
+		e->beat_whole = linked;
+		e->beat_run = 0;
+	}
+	assert(e->beat_longest >= e->beat_run);
+}
+
 /* THE PEER'S CONTROL PLANE, and the bar it has to clear to be granted.
  *
  * A REAL BOX ON M IS STRICT, and the rig proved it the hard way: 0.5.6-1 sent this chassis
@@ -151,9 +212,14 @@ static double ear_now(void)
  * talking TO) instead of 0x80, from a source MAC that was the NIC's own rather than a
  * Roland OUI. An emulator that grants anything with a cdea 04 03 in it would have passed
  * that build, so it grants only what the wire granted: an announce declaring 0x80 with a
- * self-consistent port table, from 00:40:ab. */
+ * self-consistent port table, from 00:40:ab.
+ *
+ * PRE:  e != NULL; `f` holds the `n` bytes of one REAC frame of the peer, its control block
+ *       included; `t` is now.
+ * POST: the frame is counted once in rx_frames_seen, and in every tally its kind has. */
 static void ear_control(struct ear *e, const uint8_t *f, size_t n, double t)
 {
+	assert(e != NULL && f != NULL && n >= REAC_CTRL_BLOCK_END);
 	struct reac_ctrl_parsed p;
 	enum reac_ctrl_kind k = reac_ctrl_parse(f, n, &p);
 	e->rx_frames_seen++;
@@ -175,6 +241,8 @@ static void ear_control(struct ear *e, const uint8_t *f, size_t n, double t)
 			if (!e->grant_frame)
 				e->desc_before_grant = 1;
 		}
+		beat_step(e, p.counter, k == REAC_CTRL_BOX_HB, k == REAC_CTRL_FILLER &&
+		          (!desc || f[REAC_CTRL_BLOCK_OFF + 1] == REAC_FILLER_DESC_REQUESTING));
 	}
 	if (k == REAC_CTRL_CONFIG_ANNOUNCE) {
 		if (!e->up_announce) e->up_t_announce = t;
@@ -347,9 +415,14 @@ static void ear_ingest(struct ear *e, const uint8_t *f, size_t n, const uint8_t 
 	}
 }
 
-/* One snapshot, replaced atomically. Resets the energy window. */
+/* One snapshot, replaced atomically.
+ *
+ * PRE:  e and path != NULL; `n_ch` > 0 is how many channels of the downstream to print.
+ * POST: the file at `path` is one whole snapshot, the new one or, if it could not be
+ *       written, the last one; after a new one the energy window is empty. */
 static void ear_report(struct ear *e, const char *path, unsigned long tx, int n_ch)
 {
+	assert(e != NULL && path != NULL && n_ch > 0);
 	char tmp[512];
 	snprintf(tmp, sizeof tmp, "%s.tmp", path);
 	FILE *f = fopen(tmp, "w");
@@ -397,6 +470,7 @@ static void ear_report(struct ear *e, const char *path, unsigned long tx, int n_
 	if (e->up_hb > 2)
 		fprintf(f, "up hb_period %.3f\n",
 		        (e->up_t_hb_last - e->up_t_hb_first) / (double)(e->up_hb - 2));
+	fprintf(f, "beat frames %lu longest %lu\n", e->beat_frames, e->beat_longest);
 	for (int c = 0; c < e->up_nch && c < REAC_MAX_CHANNELS; c++) {
 		if (!e->up_ns) break;
 		double r = sqrt(e->up_sq[c] / (double)e->up_ns);
@@ -447,6 +521,9 @@ static int parse_mac(const char *s, uint8_t out[6])
 	return 0;
 }
 
+/* PRE:  argv as in the usage line at the top.
+ * POST: 0 once it stopped, with the last report written; 1 when the wire could not be opened;
+ *       2, before anything is sent, when the arguments are not a box. */
 int main(int argc, char **argv)
 {
 	if (argc < 4) {
@@ -607,8 +684,11 @@ int main(int argc, char **argv)
 		if (ear.fd >= 0) {
 			for (int i = 0; i < 32; i++) {
 				ssize_t rn = recv(ear.fd, rxf, sizeof rxf, MSG_DONTWAIT);
-				if (rn <= 0)
+				if (rn <= 0) {
+					ear.hole = 0;   /* the queue is empty, so the hole is behind us */
 					break;
+				}
+				ear.hole |= ear_dropped(ear.fd) > 0;
 				ear_ingest(&ear, rxf, (size_t)rn, src, (unsigned long)sent, dmode);
 			}
 			struct timespec now;

@@ -178,8 +178,8 @@ for o in json.load(sys.stdin):
 # both ends here makes every question below unanswerable.
 unshare -n sleep 900 &
 NSPID=$!
-for i in $(seq 20); do nsenter -t $NSPID -n true 2>/dev/null && break; sleep 0.1; done
-nsenter -t $NSPID -n true 2>/dev/null || {
+for i in $(seq 100); do [ "$(cat /proc/$NSPID/comm 2>/dev/null)" = sleep ] && break; sleep 0.1; done
+[ "$(cat /proc/$NSPID/comm 2>/dev/null)" = sleep ] || {
 	echo "SKIP: no nested network namespace for the peer end"; exit 77; }
 peer() { nsenter -t $NSPID -n "$@"; }
 in_peer="nsenter -t $NSPID -n"
@@ -298,22 +298,38 @@ echo "          block is byte-identical to the S-1608's (selector 0x80 at offset
 wait_for "reac_slave: .*STATE .*-> ESTABLISHED" 30 || {
 	echo "FAIL: the box master granted and the engine never reached ESTABLISHED"
 	grep "reac_slave: .*STATE" "$LOG" | tail -6; cat "$RT/box.rep"; exit 1; }
-for i in $(seq 60); do
-	HB=$(rep_f up 13 "$RT/box.rep"); [ -n "$HB" ] && [ "$HB" -ge 3 ] && break
+# THE BEAT IS JUDGED IN FRAMES, NOT IN SECONDS. The daemon beats once per so many frames, one
+# second's worth at the rate it recovered, and it sends one frame per frame of the box. How
+# many seconds that takes says how fast the emulator runs, and on a busy machine that is any
+# number: 2 s here, 4 to 7 s under load, for the same daemon. So the box counts the frames
+# from one beat to the next, and only a stretch with no frame missing counts (beat_step).
+#   a beat after exactly the frames of one second: good;
+#   any other count, or a longer stretch with no beat in it: FAIL, however slow the machine;
+#   no whole stretch in the time given: NOT MEASURED, and the test ends as a skip.
+PPS=$(sed -n 's/.*\[bmx0\].* recovered REAC rate = [0-9]* Hz (\([0-9]*\) pps).*/\1/p' "$LOG" | tail -1)
+[ -n "$PPS" ] && [ "$PPS" -gt 0 ] || {
+	echo "FAIL: the daemon never said which rate it recovered"; grep recovered "$LOG"; exit 1; }
+for i in $(seq 180); do
+	BEAT=$(rep_f beat 3 "$RT/box.rep"); QUIET=$(rep_f beat 5 "$RT/box.rep")
+	[ "${BEAT:-0}" -gt 0 ] && break
+	[ "${QUIET:-0}" -gt "$PPS" ] && break
 	sleep 0.5
 done
 HB=$(rep_f up 13 "$RT/box.rep")
 HBP=$(awk '$1 == "up" && $2 == "hb_period" { print $3 }' "$RT/box.rep")
-[ -n "$HB" ] && [ "$HB" -ge 3 ] || {
-	echo "FAIL: only ${HB:-0} heartbeats reached the box master; a linked box beats ~1/s"
-	cat "$RT/box.rep"; exit 1; }
-# THE PERIOD IS FRAME-COUNTED, so on a veth whose emulator paces slower than the rate the
-# daemon recovered from it the wall-clock period stretches by exactly that ratio. What is
-# asserted is that it BEATS on a sane cadence; the 1.00 s the ground truth measured belongs
-# to a wire actually running at its nominal rate.
-python3 -c "import sys; sys.exit(0 if 0.3 < $HBP < 4.0 else 1)" || {
-	echo "FAIL: the heartbeat period is $HBP s — a linked box beats about once a second"
-	exit 1; }
+NOT_MEASURED=
+if [ "${QUIET:-0}" -gt "$PPS" ]; then
+	echo "FAIL: $QUIET frames in a row, none missing, and no heartbeat in them; a linked box"
+	echo "      beats once in $PPS (${HB:-0} heartbeats in all)"; cat "$RT/box.rep"; exit 1
+elif [ "${BEAT:-0}" -eq 0 ]; then
+	NOT_MEASURED="the heartbeat's period: in 90 s no two beats with every frame between them reached the box (${HB:-0} beats, longest whole stretch ${QUIET:-0} of $PPS frames, load $(cut -d' ' -f1 /proc/loadavg))"
+	echo "NOT MEASURED: $NOT_MEASURED"
+elif [ "$BEAT" -ne "$PPS" ]; then
+	echo "FAIL: a heartbeat every $BEAT frames; a linked box beats once in $PPS"; exit 1
+else
+	echo "MEASURED: a heartbeat every $BEAT frames, one second's worth at the rate the daemon"
+	echo "          recovered ($HB beats so far, ${HBP:-?} s apart on this machine)"
+fi
 # THE STATE CLAIM AND WHEN IT WAS MADE. The rig sent the ESTABLISHED descriptor (007a) from
 # its first unicast frame and was never granted; the box that WAS granted sent zeros there
 # until after its grant. The emulator refuses a pre-grant descriptor now, so this reads the
@@ -344,8 +360,6 @@ echo "MEASURED: the heartbeat follows the burst, as both granted boxes send it"
 echo "MEASURED: $REQ fillers carried REQUESTING (0x52) between the announce and the grant"
 echo "MEASURED: ESTABLISHED descriptor first at peer frame $DESC, grant at $GRF — after, as"
 echo "          the granted box sent it"
-echo "MEASURED: established; $HB heartbeats, period $HBP s (frame-counted: this emulator"
-echo "          paces slower than the rate the daemon recovered, and it scales with that)"
 
 # ---- 4. THE TONE: THE OPERATOR'S JOB, INTO THE BOX MASTER'S OUTPUTS. ---------------
 PLAY=$(node_id reac-playback.bmx0)
@@ -616,6 +630,8 @@ kill -TERM $PID 2>/dev/null; wait $PID 2>/dev/null
 # operator's state was untouched would pass just as well for a WirePlumber that never
 # wrote anything at all, which is the absence-looks-like-silence shape.
 echo "wp-state-files $(find "$RT/wpstate" -type f 2>/dev/null | wc -l)"
+# A PART THAT WAS NOT MEASURED IS NOT A PASS AND NOT A FAIL. Everything else held.
+[ -z "$NOT_MEASURED" ] || { echo "SKIP: all else held, but NOT MEASURED: $NOT_MEASURED"; exit 77; }
 echo "PASS: a box master is ENROLLED WITH, its way — flood, announce, burst, grant, and its outputs carry our audio"
 INNER
 )

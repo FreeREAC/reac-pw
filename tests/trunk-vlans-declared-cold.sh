@@ -152,8 +152,8 @@ echo "control-absent $(netdev ctrl0)"
 # The far end is another host in its own namespaces, with a sysfs of its own for fake_box.
 unshare -n -m bash -c 'mount -t sysfs sysfs /sys 2>/dev/null; exec sleep 900' &
 NSPID=$!
-for i in $(seq 20); do nsenter -t $NSPID -n -m true 2>/dev/null && break; sleep 0.1; done
-nsenter -t $NSPID -n -m true 2>/dev/null || {
+for i in $(seq 100); do [ "$(cat /proc/$NSPID/comm 2>/dev/null)" = sleep ] && break; sleep 0.1; done
+[ "$(cat /proc/$NSPID/comm 2>/dev/null)" = sleep ] || {
 	echo "SKIP: no nested network+mount namespace for the far end"; exit 77; }
 peer() { nsenter -t $NSPID -n -m "$@"; }
 

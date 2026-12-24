@@ -108,8 +108,8 @@ rx_ok_since() {   # rx_ok_since <first-line> <segment>
 # fake box's frames on the box's own NIC and serve that end as a segment of its own.
 unshare -n sleep 600 &
 NSPID=$!
-for i in $(seq 20); do nsenter -t $NSPID -n true 2>/dev/null && break; sleep 0.1; done
-nsenter -t $NSPID -n true 2>/dev/null || {
+for i in $(seq 100); do [ "$(cat /proc/$NSPID/comm 2>/dev/null)" = sleep ] && break; sleep 0.1; done
+[ "$(cat /proc/$NSPID/comm 2>/dev/null)" = sleep ] || {
 	echo "SKIP: no nested network namespace for the peer end"; exit 77; }
 peer() { nsenter -t $NSPID -n "$@"; }
 in_peer="nsenter -t $NSPID -n"

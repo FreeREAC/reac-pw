@@ -85,11 +85,8 @@ async-resamples on the link (the Tier-A bridge — reac-pw holds the capture
 ring's fill with its own resampler, so the desk-vs-graph difference is
 absorbed continuously; no work for you).
 
-Clock note: by default `reac:capture` is a *follower* (the DAC/graph
-drives, PipeWire resamples REAC into it). For a pure monitor you can run
-REAC as the graph **driver** instead so everything is sample-locked to
-the desk — see the README's node model, "follower vs driver". That is a node
-flag, not a different output.
+Clock note: `reac:capture` is always a *follower*. The sound card drives
+the graph and PipeWire resamples REAC into it.
 
 ---
 
