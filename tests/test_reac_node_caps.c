@@ -93,6 +93,13 @@ static double num(const char *doc, const char *path)
 	return f;
 }
 
+/* A dB value in hundredths, the unit the declarations are written in: any step compares exactly. */
+static long cdb(const char *doc, const char *path)
+{
+	double v = num(doc, path);
+	return isnan(v) ? -1 : lround(v * 100);
+}
+
 static const char *str(const char *doc, const char *path, char *buf, size_t cap)
 {
 	const char *v;
@@ -119,7 +126,7 @@ static void enrolled_box(void)
 	CHECK(n > 0 && n == strlen(doc), "an enrolled box gives a document (len %zu)", n);
 	printf("omx.caps = %s\n", doc);
 
-	const double step = REAC_HEADAMP_SENS_STEP_CDB / 100.0;
+	const long step = REAC_HEADAMP_SENS_STEP_CDB;
 	CHECK(num(doc, "v") == REAC_NODE_CAPS_VERSION, "v is %d", REAC_NODE_CAPS_VERSION);
 	CHECK(str(doc, "key", b, sizeof b) && strcmp(b, "reac:aa:bb:cc:dd:ee:ff") == 0, "key reads %s", has(doc, "key") ? b : "(none)");
 	CHECK(str(doc, "address.mac", b, sizeof b) && strcmp(b, "aa:bb:cc:dd:ee:ff") == 0, "address.mac");
@@ -130,16 +137,16 @@ static void enrolled_box(void)
 	CHECK(!has(doc, "inputs.groups.1"), "one group");
 	CHECK(str(doc, "inputs.groups.0.connector", b, sizeof b) != NULL, "a connector (the console's parser needs one)");
 	CHECK(has(doc, "inputs.groups.0.controls.phantom"), "phantom published");
-	CHECK(num(doc, "inputs.groups.0.controls.pad.offsetDb") == REAC_HEADAMP_PAD_CDB / 100.0,
-	      "pad offset %g dB, read %g", REAC_HEADAMP_PAD_CDB / 100.0, num(doc, "inputs.groups.0.controls.pad.offsetDb"));
-	CHECK(num(doc, "inputs.groups.0.controls.gain.min") == 0, "gain min 0");
-	CHECK(num(doc, "inputs.groups.0.controls.gain.max") == REAC_HEADAMP_SENS_MAX * step,
-	      "gain max %g, read %g", REAC_HEADAMP_SENS_MAX * step, num(doc, "inputs.groups.0.controls.gain.max"));
-	CHECK(num(doc, "inputs.groups.0.controls.gain.step") == step, "gain step %g", step);
+	CHECK(cdb(doc, "inputs.groups.0.controls.pad.offsetDb") == REAC_HEADAMP_PAD_CDB,
+	      "pad offset %d cdB, read %ld", REAC_HEADAMP_PAD_CDB, cdb(doc, "inputs.groups.0.controls.pad.offsetDb"));
+	CHECK(cdb(doc, "inputs.groups.0.controls.gain.min") == 0, "gain min 0");
+	CHECK(cdb(doc, "inputs.groups.0.controls.gain.max") == REAC_HEADAMP_SENS_MAX * step,
+	      "gain max %ld cdB, read %ld", REAC_HEADAMP_SENS_MAX * step, cdb(doc, "inputs.groups.0.controls.gain.max"));
+	CHECK(cdb(doc, "inputs.groups.0.controls.gain.step") == step, "gain step %ld cdB", step);
 	CHECK(str(doc, "inputs.groups.0.controls.gain.unit", b, sizeof b) && strcmp(b, "dB") == 0, "gain unit dB");
-	CHECK(num(doc, "inputs.groups.0.controls.gain.default.db") == reac_headamp_default(REAC_HEADAMP_SENS) * step,
-	      "come-up %g dB, read %g", reac_headamp_default(REAC_HEADAMP_SENS) * step,
-	      num(doc, "inputs.groups.0.controls.gain.default.db"));
+	CHECK(cdb(doc, "inputs.groups.0.controls.gain.default.db") == reac_headamp_default(REAC_HEADAMP_SENS) * step,
+	      "come-up %ld cdB, read %ld", reac_headamp_default(REAC_HEADAMP_SENS) * step,
+	      cdb(doc, "inputs.groups.0.controls.gain.default.db"));
 	CHECK(str(doc, "inputs.groups.0.controls.gain.default.provenance", b, sizeof b) && strcmp(b, "measured") == 0,
 	      "provenance measured");
 	CHECK(!has(doc, "outputs"), "no outputs side in this slice");
