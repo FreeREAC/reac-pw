@@ -32,6 +32,7 @@
 #ifndef REAC_QDISC_H
 #define REAC_QDISC_H
 
+#include <stdint.h>
 #include <stddef.h>
 
 /* What the daemon did to one device's qdisc, so the exit can undo exactly that. Zero
@@ -43,6 +44,7 @@ struct reac_qdisc {
 	int  offload;     /* 1 when what we installed is the HARDWARE form (mqprio + etf
 	                   * offload): the NIC launches. What the health line says is read
 	                   * back from the kernel (reac_qdisc_launch), never from this. */
+	uint32_t hold;    /* the pacer's hold that was answered last (reac_qdisc_follow_clock) */
 };
 
 /* ---- the hardware launch (reac-pw#98, libreac docs/ETF-PACING.md) ---------- *
@@ -112,6 +114,22 @@ int reac_qdisc_arm(struct reac_qdisc *q, const char *ifname, int want_etf);
  * `refusal` is the pacer's reason, for the line; NULL is accepted. Returns 0 when the
  * device now carries no etf, or -errno — and then `q` keeps its record for the exit. */
 int reac_qdisc_disarm(struct reac_qdisc *q, const char *ifname, const char *refusal);
+
+/* THE SYSTEM CLOCK WAS SET BACK, AND THE QUEUE FOLLOWS IT. sch_etf refuses a launch time
+ * earlier than the last it released, so after a set back it takes nothing, and libreac's
+ * pacer times its own frames until the clock has caught up (reac_pacer_launch_queue_stale).
+ * The frames of one lead are still in the queue, and would leave then with the counter, the
+ * audio and the head-amp records they were given before the set. So the queue this daemon
+ * installed is replaced, which drops them, and the pacer is told.
+ *
+ * Call it from the main loop. It costs one atomic read while the clock is not set back, and
+ * answers each hold once. Returns 0 when there is nothing to do or the queue was renewed;
+ * -ENOENT when the queue is not ours; -ENOTSUP for the hardware form, which is left alone
+ * (replacing it resets the NIC, and the NIC compares launch times with its own clock, which
+ * no renewal sets back: not measured); or the kernel's -errno. After any of these the pacer
+ * goes back to launch times by itself when the clock has caught up. */
+struct reac_pacer;
+int reac_qdisc_follow_clock(struct reac_qdisc *q, struct reac_pacer *p);
 
 /* Take away what reac_qdisc_arm installed, if anything, and clear `q`. Safe on a
  * zeroed struct and safe to call twice. A device that has gone since (the cable, the

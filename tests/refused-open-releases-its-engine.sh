@@ -69,6 +69,7 @@ $in_peer "$FAKE" rbox0 00:40:ab:c4:dc:a7 "$FACT_BOX_S0808_IN" 2000 "$RT/box.rep"
 sleep 0.5
 ip link set ref0 up; $in_peer ip link set rbox0 up
 
+free_ports "$CONF" ref0
 HOME="$CONF" LD_PRELOAD="$SHIM" "$BIN" >"$LOG" 2>&1 &
 PID=$!
 

@@ -7,6 +7,7 @@
  *
  * Every allocation is EXACTLY the size the buffer claims, so AddressSanitizer
  * reports the first byte a callback touches beyond what the buffer holds. */
+#include <errno.h>
 #include <spa/buffer/buffer.h>
 
 struct plane_spec {
@@ -37,6 +38,20 @@ int pw_stream_queue_buffer(struct pw_stream *s, struct pw_buffer *b)
 	(void)s; (void)b;
 	fx_queued++;
 	return 0;
+}
+
+/* The fake stream is not a pw_stream, so the real set_rate would read past it. The
+ * callbacks hand the resampler a rate every cycle (reac_rate_match.h); record it, and
+ * answer as a link with no resampler does. */
+static double fx_rate;
+static int fx_rate_calls;
+
+int pw_stream_set_rate(struct pw_stream *s, double rate)
+{
+	(void)s;
+	fx_rate = rate;
+	fx_rate_calls++;
+	return -ENOTSUP;
 }
 
 /* The node property the main loop publishes the counter under: the last value a

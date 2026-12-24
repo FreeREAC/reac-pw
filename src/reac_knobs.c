@@ -35,6 +35,7 @@ const struct reac_knob g_reac_knobs[] = {
 	{ "REACPW_CLOCK_REF", 1, NULL },
 	{ "REACPW_CATCHUP_MAX_SLOTS", 1, NULL },
 	{ "REACPW_RATE_MATCH", 1, NULL },
+	{ "REACPW_PACER_TRIM", 1, NULL },
 	/* libreac-transport's own, already layered there (reac_pacer.c, reac_rt.c) */
 	{ "REACPW_PACER", 1, NULL },
 	{ "REACPW_PACER_LEAD_US", 1, NULL },

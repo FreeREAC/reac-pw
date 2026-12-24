@@ -2,6 +2,9 @@ packaging/reac-pw.service usr/lib/systemd/user
 packaging/90-reac-pw.preset usr/lib/systemd/user-preset
 packaging/reac-pw-safe-enable.sh usr/lib/reac-pw
 packaging/reac-pw-nm-unmanaged.sh usr/lib/reac-pw
+packaging/reac-pw-listener.sh usr/lib/reac-pw
+packaging/reac-pw-ifname.sh usr/lib/reac-pw
+packaging/70-reac-pw-listener.rules usr/lib/udev/rules.d
 usr/bin/reac-pw
 packaging/reac-pw-phc2sys@.service usr/lib/systemd/system
 packaging/reac-pw-phc2sys-check.sh usr/lib/reac-pw

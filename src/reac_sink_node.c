@@ -24,6 +24,8 @@
  * decodes, with the cdea/cfea control frames interspersed ~1/s. */
 
 #include "reac_sink_node.h"
+#include "reac_graph_driver.h"   /* naming a driver whose clock has no name (#159) */
+#include "reac_pace_trim.h"      /* the master holds its TX ring with its own pace (#160) */
 #include "reac_knock_credit.h"
 #include <reac/transport/reac_segment_ident.h> /* REAC_PROP_SEGMENT — the segment names itself */
 #include "reac_source_node.h" /* peer reac-capture badge push (#208) */
@@ -35,6 +37,7 @@
 #include <spa/node/io.h>   /* struct spa_io_rate_match + SPA_IO_RateMatch */
 #include "reac_headamp_prop.h"   /* live head-amp control parse */
 #include "reac_headamp_state.h"  /* the head-amp door's READ side: asserted + refusal */
+#include "reac_headamp_store.h"  /* ... and where an accepted cell is kept */
 #include "reac_rate_cfg.h"       /* live reac.cfg.rate parse + decision core */
 #include "reac_facts_pw.h"       /* the protocol's numbers, from their one declaration */
 #include "reac_sink_format.h"    /* the Format pod + renegotiate decision (#4.3) */
@@ -46,6 +49,7 @@
 #include "reac_node_ensure.h"    /* the shared same-box-or-rebuild decision (§ below) */
 #include "reac_box_row.h"        /* matched row, or one built from the declared widths */
 #include <reac/reac_arbitration.h>
+#include "reac_io_ready.h"
 #include "reac_lat.h"        /* ProcessLatency smoothing */
 #include "reac_qdisc.h"      /* the daemon owns the etf qdisc on the device it binds */
 #include "reac_launch_report.h"
@@ -205,19 +209,28 @@ struct reac_sink_node {
 	 * sink_publish_headamp_props stamps it, both on the loop thread, so plain
 	 * fields are enough and no second copy of the send table crosses to RT.
 	 *
-	 * ha_asserted mirrors the cells the door ACCEPTED and handed to the pacer.
-	 * One writer: every cell in it went to reac_pacer_headamp_set in the same
-	 * statement, so it cannot drift from the table the pacer re-pushes at
-	 * establishment. It survives a box drop deliberately — that table is exactly
-	 * what a re-establishment replays, so clearing it would erase the thing the
-	 * replay is for.
+	 * ha_asserted mirrors the cells the door ACCEPTED and the pacer TOOK, box by box:
+	 * a copy of the pacer's own bank, which is the pacer thread's. It starts from the
+	 * same values and has one writer, sink_headamp_send: a cell enters it only when
+	 * reac_pacer_headamp_set returned 1 for it, so it cannot drift from the tables
+	 * the pacer sends at establishment. A box's cells survive its drop deliberately —
+	 * they are what is sent to it when it is back, and to no other box.
+	 * ha_box is the box last seen on the segment (packed; 0 = none since the start),
+	 * and reac.headamp.asserted is its table.
 	 *
 	 * ha_write_refused is the LAST WRITE's outcome and only ever carries
 	 * NONE / BAD_KEY / OUT_OF_RANGE; the capability codes (no-box, box-master,
 	 * no-base) are recomputed on every publish from the segment's live facts,
 	 * because they are true whether or not anybody has written.
 	 * *_last are the shadows, seeded to values no real answer equals. */
-	struct reac_headamp_asserted ha_asserted;
+	struct reac_headamp_bank ha_asserted;
+	uint64_t ha_box;
+	/* The accepted cells the pacer's command ring had no room for (it holds
+	 * REAC_HEADAMP_CMD_RING between two frames), under the box each is for. They are
+	 * in no send table yet, so they are not in ha_asserted either; sink_headamp_flush
+	 * hands them over at the next publish. MAIN-LOOP-only. */
+	struct reac_headamp_bank ha_waiting;
+	struct reac_headamp_store *ha_store;   /* reac_sink_cfg.headamp_store */
 	enum reac_headamp_refuse ha_write_refused;
 	enum reac_headamp_refuse ha_refused_last;
 	const char *ha_state_last;
@@ -313,6 +326,7 @@ struct reac_sink_node {
 	/* 0.5.6: the slave's upstream carrier. Non-NULL = no pacer, no socket; process()
 	 * writes planar PCM here and reac_slave puts it on the wire. */
 	struct reac_ring *upstream_ring;
+	_Atomic uint32_t *upstream_quantum;   /* the slave's graph_quantum, or NULL */
 	/* Cycles on_process skipped because the stream buffer was not what it needs
 	 * (reac_rt_planes.h). RT increments, main reads (reac_sink_node_bad_buffers). */
 	_Atomic uint32_t rt_bad_buffers;
@@ -329,6 +343,28 @@ struct reac_sink_node {
 	/* Have we ever been handed a rate-match area? Distinguishes "no resampler on
 	 * this link" from "a resampler we are steering to zero". */
 	_Atomic int rate_match_present;
+	/* The level loop behind that correction (reac_rate_match.h): RT-owned. Its clamp
+	 * count is mirrored for the main loop, which publishes it beside the figure. */
+	struct reac_fill_loop fill_loop;
+	_Atomic uint32_t rate_match_clamped;
+	int rate_match_engaged;         /* RT: set_rate has raised the flag on this link */
+	/* THE MASTER'S PACE TRIM (reac_pace_trim.h): the TX ring steers the pacer's period
+	 * through the GRAPH reference. Shared with this segment's capture node, which reads
+	 * `engaged`. pace_trim_off is const after open (REACPW_PACER_TRIM=0). */
+	struct reac_pace_trim trim;
+	int pace_trim_off;
+	/* Silent FILLER frames the pacer sent between two cycles that both carried audio
+	 * (reac-pw#160): RT counts, the health window reports. ur_* are RT-only. */
+	_Atomic uint64_t rt_tx_underruns;
+	/* Silent frames the prime put into the TX ring ahead of audio (see on_process). */
+	_Atomic uint64_t rt_tx_primed;
+	uint64_t ur_last;               /* the ring's underrun counter at the last cycle */
+	uint64_t ur_nsec;               /* graph time of the last cycle that carried audio */
+	int ur_fed;                     /* the last cycle carried audio */
+	uint64_t tx_underruns_last;     /* main loop: the count at the last health window */
+	/* An unnamed graph driver, identified by its node (reac_graph_driver.h, #159). */
+	struct reac_graph_driver gdrv;
+	char gdrv_name[64];             /* RT scratch for the composed name */
 
 	/* Health window snapshot, refreshed by the 200 ms poll and published as node
 	 * properties when a window closes. */
@@ -389,66 +425,39 @@ static void on_process(void *data)
 		pw_stream_queue_buffer(n->stream, pwb);
 		return;
 	}
+	/* BOUNDED BY THE PLANE, NOT BY THE QUANTUM. With the resampler active (reac-pw#158)
+	 * an equal-rate link hands over the quantum plus or minus a sample, and clamping a
+	 * 257-frame chunk to a 256 quantum threw a sample away every time the resampler
+	 * gave one more: a click per slip, at the rate of the correction. The plane's own
+	 * capacity is the only bound that is about memory. */
 	uint32_t nframes = sbuf->datas[0].chunk->size / (uint32_t)sizeof(float);
-	if (nframes > position->clock.duration)
-		nframes = position->clock.duration;
+	uint32_t plane_cap = sbuf->datas[0].maxsize / (uint32_t)sizeof(float);
+	if (nframes > plane_cap)
+		nframes = plane_cap;
 
 	/* Publish the graph quantum so the pacer's depth guard sizes its band off the
 	 * ACTUAL producer burst (up to one quantum of frames pushed per callback), not
 	 * a guessed steady state. A single relaxed atomic store; RT-safe. */
 	atomic_store_explicit(&n->pacer.graph_quantum, nframes, memory_order_relaxed);
+	if (n->upstream_quantum)   /* the same, for the slave that empties our ring */
+		atomic_store_explicit(n->upstream_quantum, nframes, memory_order_relaxed);
 
-	/* ---- TX RATE MATCHING (workstream CLK) ------------------------------------
-	 *
-	 * ABSORB THE DIFFERENCE INSTEAD OF DISCARDING IT. The producer (this callback,
-	 * clocked by the graph) and the consumer (the pacer, clocked by its own
-	 * deadline grid) will never agree exactly, and the frame ring is where the
-	 * disagreement accumulates. Until now the only thing that ever removed it was
-	 * the depth guard, which does so by cutting 256 frames — 64 ms of audio — out
-	 * of the ring in one step, silently, with no xrun raised because preventing the
-	 * xrun is precisely its job.
-	 *
-	 * The signal is the ring's own depth against the guard's TARGET, not an
-	 * estimate of anyone's oscillator. That is deliberate: a level loop corrects
-	 * the error that is actually there, whatever caused it, and it is the same
-	 * error the guard was about to correct with a machete.
-	 *
-	 * PROPORTIONAL, BOUNDED, AND HONEST ABOUT WHAT IT IS. It does not abolish
-	 * drift, it moves it into the resampler, so the correction it is applying is
-	 * published (reac.health.rate-match-ppm) for an operator to watch. A large and
-	 * steady correction is a FAULT REPORT, not a success: it means something
-	 * upstream is losing frames and this loop is the only reason it is inaudible.
-	 * That is why the pacer's own transmit deficit is fixed at source as well —
-	 * see the slot-debt branch in reac_pacer.c. */
-	if (n->rate_match && !n->rate_match_off) {
-		uint32_t depth  = reac_frame_ring_readable(&n->pacer.ring);
-		uint32_t qf     = nframes / (uint32_t)REAC_SAMPLES_PER_PKT;
-		/* THE SETPOINT IS NOT THE GUARD'S TARGET, and getting that wrong would have
-		 * cost most of what the slot-debt fix just won. The guard's TARGET is 256
-		 * frames — 64 ms — because it is a place to drain TO after a pathological
-		 * excursion, not a depth the ring should sit at. With the pacer keeping up
-		 * (measured: 22-62 frames, 5.5-15.5 ms) a loop that servoed to 256 would
-		 * deliberately ADD 50 ms of latency to make room for itself.
-		 *
-		 * So the setpoint is what the ring actually needs: two producer bursts. The
-		 * graph pushes up to one quantum of frames per callback, so two covers a
-		 * burst plus the one behind it, and the guard's HIGH stays a ceiling nobody
-		 * approaches. On this rig that is 2 x 21 = 42 frames = 10.5 ms — the middle
-		 * of where the ring already settles on its own, which is the point: the
-		 * matcher's job is to HOLD the ring where the pacer put it, not to fill it. */
-		uint32_t target = qf * 2 > 8 ? qf * 2 : 8;
-		double err = ((double)depth - (double)target) / (double)target;
-		if (err >  1.0) err =  1.0;
-		if (err < -1.0) err = -1.0;
-		/* depth ABOVE target => we are consuming too slowly => ask the resampler
-		 * for fewer samples per second, i.e. a rate below nominal. */
-		double ppm = -err * (double)REAC_RATE_MATCH_MAX_PPM;
-		n->rate_match->rate = 1.0 + ppm / 1e6;
-		atomic_store_explicit(&n->rate_match_milli_ppm, (int)(ppm * 1000.0),
-		                      memory_order_relaxed);
-		atomic_store_explicit(&n->rate_match_present, 1, memory_order_relaxed);
+	const float *in[REAC_MAX_CHANNELS];
+	int have = 0;
+	int bad_plane = 0;
+	for (int c = 0; c < n->channels; c++) {
+		/* A plane the buffer does not have, or that cannot hold this cycle by its OWN
+		 * size, is read as silence and the others play; the cycle is counted once. */
+		float *b = reac_rt_plane_ok(sbuf, c, nframes * (uint32_t)sizeof(float), true)
+		           ? sbuf->datas[c].data : NULL;
+		in[c] = b;            /* NULL if this port is unlinked or bad this cycle */
+		if (b)
+			have++;
+		else
+			bad_plane = 1;
 	}
-
+	if (bad_plane)
+		atomic_fetch_add_explicit(&n->rt_bad_buffers, 1, memory_order_relaxed);
 	/* GRAPH CLOCK REFERENCE (#75). This callback is the one place that sees the
 	 * elected driver's spa_io_clock, and on this rig that driver is the RME the
 	 * operator bought for its PLL — the expected configuration, not a fallback.
@@ -476,30 +485,210 @@ static void on_process(void *data)
 	 *
 	 * Guarded by the knob so the default path costs one predictable branch and not
 	 * a single store. RT-safe when it does run: a handful of bounded scans over a
-	 * 64-byte name plus four relaxed atomics, no allocation and no syscall. */
+	 * 64-byte name plus four relaxed atomics, no allocation and no syscall.
+	 *
+	 * THE MASTER'S PACE TRIM (reac_pace_trim.h, reac-pw#160) is the one exception to the
+	 * refusal above, and it is not following a timer through a longer pipe: where the
+	 * gate holds, the sample this node publishes is the held feedforward PLUS the TX
+	 * ring's level loop, so what the pacer follows is the GRAPH as the ring measures it,
+	 * where it meets the wire. A host-timed graph has no feedforward (it runs on the
+	 * pacer's own clock) and is followed by the ring alone. Otherwise the plain graph
+	 * sample, exactly as before. */
+	int pace_holds = 0;
+	int trim_want = 0;
+	uint32_t trim_target = 0;
 	{
 		const struct spa_io_clock *c = &position->clock;
-		reac_pacer_clock_publish_graph(&n->pacer, c->name,
-		                               (c->flags & SPA_IO_CLOCK_FLAG_FREEWHEEL) != 0,
-		                               c->rate_diff, c->nsec, n->clock_ref);
+		/* An unnamed driver (an ALSA PCM opened by card id) is named by its node, or
+		 * stays "" and is refused (#159). */
+		const char *gname = reac_graph_driver_name(&n->gdrv, c, n->gdrv_name,
+		                                           sizeof n->gdrv_name);
+		int freewheel = (c->flags & SPA_IO_CLOCK_FLAG_FREEWHEEL) != 0;
+		int hardware = reac_clock_name_is_hardware(gname);
+		enum reac_clock_quality q = hardware ? reac_clock_grade_name(gname, n->clock_ref)
+		                                     : REAC_CLOCK_Q_UNGRADED;
+		int host_timed = !hardware && strncmp(gname, "clock.system.", 13) == 0;
+		int designated_elsewhere = n->clock_ref[0] && q != REAC_CLOCK_Q_DESIGNATED;
+		int want = reac_pace_trim_want(n->pacer_open && !n->upstream_ring,
+		                               n->pacer.clock_follow,
+		                               !n->rate_match_off && !n->pace_trim_off,
+		                               have > 0, freewheel,
+		                               hardware && q >= REAC_CLOCK_Q_MARGINAL,
+		                               host_timed, designated_elsewhere);
+		trim_want = want;
+		{
+			uint32_t qf = nframes / (uint32_t)REAC_SAMPLES_PER_PKT;
+			/* The setpoint #157 measured: two producer bursts (see below). */
+			trim_target = qf * 2 > 8 ? qf * 2 : 8;
+		}
+
+		/* UNDERRUNS WHILE AUDIO FLOWS (reac-pw#160). An empty TX ring at a slot makes the
+		 * pacer send a silent FILLER with the next counter: the wire looks continuous and
+		 * 12 samples of the graph's audio are replaced by silence. libreac counts every
+		 * such slot, but an unlinked sink underruns on every slot by design, so the count
+		 * only means something between two cycles that both carried audio. Counted here,
+		 * published on the health line and as reac.health.tx-underruns. A gap of more
+		 * than a second between two fed cycles is a relink, not a run, and is not
+		 * charged. */
+		int prime = 0;
+		if (n->pacer_open && !n->upstream_ring) {
+			uint64_t ur = atomic_load_explicit(&n->pacer.ring.underruns, memory_order_relaxed);
+			if (have > 0) {
+				int run = n->ur_fed && position->clock.nsec - n->ur_nsec < 1000000000ull;
+				if (run && ur > n->ur_last)
+					atomic_fetch_add_explicit(&n->rt_tx_underruns, ur - n->ur_last,
+					                          memory_order_relaxed);
+				/* Audio starts, or the ring ran dry under it: see the prime below. */
+				prime = !run || ur > n->ur_last;
+				n->ur_fed = 1;
+				n->ur_nsec = position->clock.nsec;
+			} else {
+				n->ur_fed = 0;
+			}
+			n->ur_last = ur;
+		}
+
+		/* THE PRIME (reac-pw#160). Where the pace holds the TX ring, its trim moves the
+		 * ring by a few frames a minute, by design: it is frequency modulation of the box.
+		 * An EMPTY ring is a different case - audio has just started into a ring that
+		 * filler slots kept at zero, or the graph stalled and the pacer sent fillers
+		 * under it - and left to the trim it would sit below one producer burst for a
+		 * minute, sending a filler every time the graph's cycle jittered: a 12-sample
+		 * hole each time, spread through the music. So at those two moments only, the
+		 * ring is brought straight to the setpoint with silent frames, BEFORE this
+		 * cycle's audio and before the trim reads the ring (which then sees a held ring,
+		 * not the hole): the silence lands where the audio had already stopped (a stall)
+		 * or not yet begun (a start), in one block. Counted, and shown on the health
+		 * line. */
+		if (prime && trim_want && trim_target) {
+			uint32_t depth = reac_frame_ring_readable(&n->pacer.ring);
+			if (depth < trim_target) {
+				static float zero[REAC_SAMPLES_PER_PKT];
+				float *zp[REAC_MAX_CHANNELS];
+				for (int ch = 0; ch < n->channels; ch++)
+					zp[ch] = zero;
+				uint8_t zf[REAC_FRAME_BYTES] = { 0 };
+				reac_downstream_build(zf, zp, n->channels, REAC_SAMPLES_PER_PKT, 0, n->src);
+				uint32_t put = 0;
+				for (uint32_t i = depth; i < trim_target; i++)
+					if (reac_pacer_submit(&n->pacer, zf, REAC_FRAME_BYTES))
+						put++;
+				atomic_fetch_add_explicit(&n->rt_tx_primed, put, memory_order_relaxed);
+			}
+		}
+
+		if (want) {
+			double ff = hardware
+				? reac_ff_hold_step(&n->trim.ff,
+				                    reac_clock_ppm_from_rate_diff(c->rate_diff), c->nsec)
+				: 0.0;
+			uint32_t depth = reac_frame_ring_readable(&n->pacer.ring);
+			uint32_t target = trim_target;
+			double trim = reac_pace_trim_step(&n->trim,
+			                                  (double)depth * REAC_SAMPLES_PER_PKT,
+			                                  (double)target * REAC_SAMPLES_PER_PKT,
+			                                  (double)n->sample_rate, c->nsec);
+			reac_pacer_clock_publish(&n->pacer, REAC_CLOCK_SRC_GRAPH, 1,
+			                         (int)lround((ff + trim) * 1000.0), gname, q, c->nsec);
+			atomic_store_explicit(&n->trim.milli_ppm, (int)lround(trim * 1000.0),
+			                      memory_order_relaxed);
+			atomic_store_explicit(&n->trim.ff_milli, (int)lround(ff * 1000.0),
+			                      memory_order_relaxed);
+			atomic_store_explicit(&n->trim.clamped, n->trim.loop.clamped,
+			                      memory_order_relaxed);
+			atomic_store_explicit(&n->trim.holds, n->trim.ff.holds, memory_order_relaxed);
+			atomic_store_explicit(&n->trim.engaged, 1, memory_order_release);
+			/* The ring is the pace's to hold only while the discipline FOLLOWS the
+			 * reference the trim rides on; the pacer mirrors its selection here. */
+			pace_holds = (atomic_load_explicit(&n->pacer.clock_pace, memory_order_relaxed)
+			              & 0xffu) == (uint32_t)REAC_CLOCK_SRC_GRAPH;
+		} else {
+			atomic_store_explicit(&n->trim.engaged, 0, memory_order_release);
+			reac_pacer_clock_publish_graph(&n->pacer, gname, freewheel,
+			                               c->rate_diff, c->nsec, n->clock_ref);
+		}
 	}
 
-	const float *in[REAC_MAX_CHANNELS];
-	int have = 0;
-	int bad_plane = 0;
-	for (int c = 0; c < n->channels; c++) {
-		/* A plane the buffer does not have, or that cannot hold this cycle by its OWN
-		 * size, is read as silence and the others play; the cycle is counted once. */
-		float *b = reac_rt_plane_ok(sbuf, c, nframes * (uint32_t)sizeof(float), true)
-		           ? sbuf->datas[c].data : NULL;
-		in[c] = b;            /* NULL if this port is unlinked or bad this cycle */
-		if (b)
-			have++;
-		else
-			bad_plane = 1;
+	/* ---- TX RATE MATCHING (workstream CLK) ------------------------------------
+	 *
+	 * ABSORB THE DIFFERENCE INSTEAD OF DISCARDING IT. The producer (this callback,
+	 * clocked by the graph) and the consumer (the pacer, clocked by its own
+	 * deadline grid) will never agree exactly, and the frame ring is where the
+	 * disagreement accumulates. Until now the only thing that ever removed it was
+	 * the depth guard, which does so by cutting 256 frames — 64 ms of audio — out
+	 * of the ring in one step, silently, with no xrun raised because preventing the
+	 * xrun is precisely its job.
+	 *
+	 * The signal is the ring's own depth against the guard's TARGET, not an
+	 * estimate of anyone's oscillator. That is deliberate: a level loop corrects
+	 * the error that is actually there, whatever caused it, and it is the same
+	 * error the guard was about to correct with a machete.
+	 *
+	 * A LEVEL LOOP, BOUNDED, AND HONEST ABOUT WHAT IT IS. It does not abolish
+	 * drift, it moves it into the resampler, so the correction it is applying is
+	 * published (reac.health.rate-match-ppm) for an operator to watch. A large and
+	 * steady correction is a FAULT REPORT, not a success: it means something
+	 * upstream is losing frames and this loop is the only reason it is inaudible.
+	 * That is why the pacer's own transmit deficit is fixed at source as well —
+	 * see the slot-debt branch in reac_pacer.c. */
+	/* EQUAL-RATE LINKS ONLY. Across a rate change (a 192 kHz graph into a 96 kHz wire)
+	 * PipeWire 1.6.11's input-direction converter runs in split mode: it emits exactly one
+	 * duration per cycle and consumes whatever input that takes, and with the ratio moving
+	 * it lost a 64-sample block of graph input every ~22 s (omx, 2026-12-04: 18 slips in
+	 * 600 s on the TX tone, none with a counter gap, where main showed none). Until that
+	 * path can take a moving ratio the sink leaves a cross-rate link at its fixed ratio,
+	 * reports "n/a", and the TX ring is the pacer's and the guard's as before. The capture
+	 * node's output direction (merge mode) is not affected and keeps its loop. */
+	int same_rate = position->clock.rate.denom == (uint32_t)n->sample_rate;
+	/* AND NOT WHERE THE PACE HOLDS THE RING (reac_pace_trim.h): a master whose TX ring
+	 * steers its own pacer hands the graph's samples to the wire untouched. The
+	 * resampler takes over only while the discipline is NOT following the reference the
+	 * trim rides on (a PHC, a designated box, a refused graph). */
+	if (pace_holds)
+		same_rate = 0;   /* the fixed-ratio branch below drops the resampler's flag */
+	if (n->rate_match && !n->rate_match_off && !same_rate && n->rate_match_engaged) {
+		pw_stream_set_rate(n->stream, 0.0);        /* <= 0: fixed ratio, flag down */
+		n->fill_loop = (struct reac_fill_loop){ 0 };
+		n->rate_match_engaged = 0;
+		atomic_store_explicit(&n->rate_match_present, 0, memory_order_relaxed);
 	}
-	if (bad_plane)
-		atomic_fetch_add_explicit(&n->rt_bad_buffers, 1, memory_order_relaxed);
+	if (n->rate_match && !n->rate_match_off && same_rate) {
+		/* THE RING THIS NODE FILLS, in samples per channel: the pacer's on a master, the
+		 * slave's upstream ring where another device has the clock. A node on an upstream
+		 * ring has no pacer, and that ring's depth reads 0 for ever: the loop would ask
+		 * for its most samples and fill the real ring until it drops audio. */
+		uint32_t depth  = n->upstream_ring
+			? reac_ring_readable(n->upstream_ring)
+			: reac_frame_ring_readable(&n->pacer.ring) * (uint32_t)REAC_SAMPLES_PER_PKT;
+		uint32_t qf     = nframes / (uint32_t)REAC_SAMPLES_PER_PKT;
+		/* THE SETPOINT IS NOT THE GUARD'S TARGET. The guard's TARGET is 256 frames
+		 * (64 ms), a place to drain TO after a pathological excursion, not a depth the
+		 * ring should sit at. With the pacer keeping up (measured: 22-62 frames) a loop
+		 * that servoed to 256 would ADD 50 ms of latency to make room for itself. The
+		 * setpoint is what the ring needs: two producer bursts, a burst plus the one
+		 * behind it (2 x 21 = 42 frames = 10.5 ms at a 256 quantum) - the middle of
+		 * where the ring settles on its own. The loop HOLDS the ring there.
+		 *
+		 * THE LOOP AND ITS APPLICATION: reac_rate_match.h. Closed on the ring, so what it
+		 * integrates is the wire against the GRAPH (reac-pw#157), and handed over through
+		 * pw_stream_set_rate, the only call that also raises
+		 * SPA_IO_RATE_MATCH_FLAG_ACTIVE (reac-pw#158): with the flag down audioconvert
+		 * reads none of it. The reported figure is stored only once set_rate took it. */
+		uint32_t target = qf * 2 > 8 ? qf * 2 : 8;
+		double ppm = reac_fill_loop_step(&n->fill_loop,
+		                                 (double)depth,
+		                                 (double)target * REAC_SAMPLES_PER_PKT,
+		                                 (double)n->sample_rate, position->clock.nsec);
+		if (pw_stream_set_rate(n->stream, reac_rate_match_ratio(ppm)) == 0) {
+			n->rate_match_engaged = 1;
+			atomic_store_explicit(&n->rate_match_milli_ppm, (int)lround(ppm * 1000.0),
+			                      memory_order_relaxed);
+			atomic_store_explicit(&n->rate_match_present, 1, memory_order_relaxed);
+		}
+		atomic_store_explicit(&n->rate_match_clamped, n->fill_loop.clamped,
+		                      memory_order_relaxed);
+	}
+
 	if (have == 0) {
 		pw_stream_queue_buffer(n->stream, pwb);
 		return;               /* nothing feeding us — pacer free-runs silent FILLER */
@@ -741,7 +930,12 @@ static enum reac_headamp_refuse sink_headamp_capability(struct reac_sink_node *n
 	const struct reac_box_model *bm = sink_box_row(n);
 	int base = atomic_load_explicit(&n->pacer.recognized_headamp_base,
 	                                memory_order_acquire);
-	return reac_headamp_cfg_decide(0, bm ? bm->in_ch : 0, base);
+	enum reac_headamp_refuse r = reac_headamp_cfg_decide(0, bm ? bm->in_ch : 0, base);
+	/* A CELL IS SET ON A BOX, so there is no door before there is one: a box pinned by
+	 * --box, or one that declared itself and has not joined, has no address to keep the
+	 * cell under. The door opens at the join, and a client is told by the state. */
+	return r == REAC_HEADAMP_REFUSE_NONE && !reac_pacer_box_mac48(&n->pacer)
+	       ? REAC_HEADAMP_REFUSE_NO_BOX : r;
 }
 
 /* MAIN LOOP: a controller changed our node params. We only care about node-global
@@ -808,6 +1002,76 @@ static void on_param_changed(void *data, uint32_t id, const struct spa_pod *para
 		sink_publish(n);
 }
 
+/* ONE ACCEPTED CELL TO THE SENDER, recorded as asserted only when the sender took it.
+ * The pacer's command ring holds REAC_HEADAMP_CMD_RING cells between two frames and
+ * refuses the rest. A refused cell waits in ha_waiting and sink_headamp_flush hands it
+ * over at the next publish; a cell written again while it waits is replaced, so the
+ * newest value is the only one that goes to the wire. MAIN LOOP only.
+ *
+ * Before: the door accepted the cell (reac_headamp_prop_parse_result's bounds); mac48 is
+ *         the box it is for, not 0.
+ * After:  returns 1 and the cell is in ha_asserted and queued for the send table, or
+ *         returns 0 and the cell is in ha_waiting and in neither of the other two. In both
+ *         cases ha_store has it: a cell that waits when the daemon stops was still set. */
+static int sink_headamp_send(struct reac_sink_node *n, uint64_t mac48, uint8_t ch,
+                             uint8_t param, uint8_t value)
+{
+	if (!reac_headamp_cell_ok(ch, param, value))
+		return 0;
+	reac_headamp_store_note(n->ha_store, mac48, ch, param, value);
+	for (int i = 0; i < n->ha_waiting.n; i++)
+		if (n->ha_waiting.box[i].mac48 == mac48)
+			n->ha_waiting.box[i].own.set[ch][param] = 0;
+	if (reac_pacer_headamp_set(&n->pacer, mac48, ch, param, value) == 1) {
+		reac_headamp_bank_set(&n->ha_asserted, mac48, ch, param, value);
+		return 1;
+	}
+	reac_headamp_bank_set(&n->ha_waiting, mac48, ch, param, value);
+	return 0;
+}
+
+/* The cells the sender had no room for, handed over again. MAIN LOOP only, on every
+ * publish. It stops at the first cell the sender still refuses: the rest wait for the
+ * next publish.
+ *
+ * After: every cell that left ha_waiting is in ha_asserted and queued for the send table. */
+static void sink_headamp_flush(struct reac_sink_node *n)
+{
+	if (!n->pacer_open || !n->ha_waiting.n)
+		return;
+	const struct reac_headamp_bank w = n->ha_waiting;   /* a refused cell goes back into it */
+	for (int i = 0; i < w.n; i++)
+		for (int ch = 0; ch < REAC_HEADAMP_MAX_CH; ch++)
+			for (int p = 0; p < REAC_HEADAMP_NPARAMS; p++)
+				if (w.box[i].own.set[ch][p] &&
+				    !sink_headamp_send(n, w.box[i].mac48, (uint8_t)ch, (uint8_t)p,
+				                       w.box[i].own.value[ch][p]))
+					return;
+	memset(&n->ha_waiting, 0, sizeof n->ha_waiting);
+}
+
+/* ANOTHER BOX ON THE SEGMENT, said once. MAIN LOOP only, on every publish.
+ *
+ * After: ha_box is the box that is there, or the last one that was. */
+static void sink_headamp_follow_box(struct reac_sink_node *n)
+{
+	const uint64_t box = reac_pacer_box_mac48(&n->pacer);
+	uint8_t m[6];
+
+	if (!box || box == n->ha_box)
+		return;
+	n->ha_box = box;
+	if (!n->ha_asserted.n)
+		return;                          /* nothing was ever set on any box */
+	reac_mac48_unpack(box, m);
+	fprintf(stderr, "reac-pw: head-amp: box %02x:%02x:%02x:%02x:%02x:%02x %s\n",
+	        m[0], m[1], m[2], m[3], m[4], m[5],
+	        reac_headamp_bank_box(&n->ha_asserted, box)
+	        ? "is sent the 48 V, pad and gain that were set on it"
+	        : "is not a box these values were set on: it is sent none of them. 48 V is off "
+	          "on every input the configuration does not name, until a client sets it");
+}
+
 /* THE SEGMENT'S WRITE DOOR: the reac.headamp.* / reac.cfg.rate / reac.cfg.role
  * assertions a Props object carries under SPA_PROP_params. Reached from this node's
  * own Props, and from reac-capture's when the box has no outputs and the door lives
@@ -829,22 +1093,27 @@ static void sink_door_assert(struct reac_sink_node *n, const struct spa_pod *par
 	 * box-master node (no pacer at all, reac_sink_node_new returns before opening
 	 * one) from being handed a cell it has no thread to apply. Otherwise the parse's
 	 * own refusal stands as the last write's answer, and every ACCEPTED cell is
-	 * mirrored into ha_asserted in the same statement that sends it, so the readback
-	 * cannot claim a cell the wire never carried. sink_publish_headamp_props stamps
+	 * mirrored into ha_asserted by the statement that sends it and only when the
+	 * sender took it (sink_headamp_send), so the readback cannot claim a cell the
+	 * wire never carried. sink_publish_headamp_props stamps
 	 * all of it on the next 200 ms tick. */
 	struct reac_headamp_setting ha[REAC_HEADAMP_MAX_CH * REAC_HEADAMP_NPARAMS];
 	struct reac_headamp_prop_result hres;
 	int nha = reac_headamp_prop_parse_result(param, ha,
 	                                         (int)(sizeof ha / sizeof ha[0]), &hres);
 	if (hres.keys > 0) {
-		if (sink_headamp_capability(n) == REAC_HEADAMP_REFUSE_NONE) {
+		/* THE BOX IS READ ONCE, for every cell of the write. */
+		const uint64_t box = reac_pacer_box_mac48(&n->pacer);
+		if (sink_headamp_capability(n) == REAC_HEADAMP_REFUSE_NONE && box) {
 			n->ha_write_refused = hres.refusal;
-			for (int i = 0; i < nha; i++) {
-				reac_pacer_headamp_set(&n->pacer, ha[i].ch, ha[i].param,
-				                       ha[i].value);
-				reac_headamp_asserted_set(&n->ha_asserted, ha[i].ch,
-				                          ha[i].param, ha[i].value);
-			}
+			int waiting = 0;
+			for (int i = 0; i < nha; i++)
+				waiting += !sink_headamp_send(n, box, ha[i].ch, ha[i].param,
+				                              ha[i].value);
+			if (waiting)
+				fprintf(stderr, "reac-pw: head-amp: %d of the %d cells of one write "
+				        "did not fit the sender's queue. They are sent, and "
+				        "asserted, from the next publish on\n", waiting, nha);
 		}
 		/* A capability refusal needs no record here: it is a standing fact of
 		 * the segment that the publisher re-derives, and it must not be cleared
@@ -1219,6 +1488,15 @@ static int sink_reconnect_rate(struct reac_sink_node *n, int hz)
 	pw_stream_disconnect(n->stream);
 	n->position = NULL;
 	n->rate_match = NULL;
+	/* A new rate is a new ring regime: the loop starts unprimed and owes nothing to
+	 * the old one (process() is not running across this gap, see above). */
+	n->fill_loop = (struct reac_fill_loop){ 0 };
+	n->rate_match_engaged = 0;
+	/* And so does the pace trim: its loop and its feedforward start over. */
+	n->trim.loop = (struct reac_fill_loop){ 0 };
+	n->trim.ff = (struct reac_ff_hold){ 0 };
+	atomic_store_explicit(&n->trim.engaged, 0, memory_order_release);
+	n->ur_fed = 0;
 
 	uint8_t fbuf[1024];
 	struct spa_pod_builder fb = SPA_POD_BUILDER_INIT(fbuf, sizeof fbuf);
@@ -1417,14 +1695,18 @@ static void sink_publish_role_props(struct reac_sink_node *n)
  * are constants seeded at node creation and are not re-stamped here
  * (update_properties merges — an untouched key persists).
  *
- * WHAT IT DOES NOT DO: clear `asserted` when a box drops. That table is precisely
- * what the pacer replays at the next establishment, so it outlives the box, and
- * `state` going `unavailable` beside it is what says the cells are not currently
- * reaching anything. */
+ * `asserted` IS ONE BOX'S TABLE: the box that is there. When it drops, its table stays,
+ * because it is what the pacer sends when that box is back, and `state` going
+ * `unavailable` beside it is what says the cells are not currently reaching anything.
+ * Another box in its place has its own table, and `asserted` is that one from then on.
+ * Before any box it is the configured table. */
 static void sink_publish_headamp_props(struct reac_sink_node *n)
 {
 	if (!sink_has_door(n))
 		return;
+
+	sink_headamp_flush(n);   /* before the render: what goes over now is asserted now */
+	sink_headamp_follow_box(n);
 
 	enum reac_headamp_refuse cap = sink_headamp_capability(n);
 	enum reac_headamp_refuse refused =
@@ -1434,7 +1716,9 @@ static void sink_publish_headamp_props(struct reac_sink_node *n)
 		: REAC_HEADAMP_STATE_UNAVAILABLE;
 
 	char asserted[REAC_HEADAMP_ASSERTED_MAX];
-	reac_headamp_asserted_render(&n->ha_asserted, asserted, sizeof asserted);
+	struct reac_headamp_cells ha_cells;
+	reac_headamp_bank_cells(&n->ha_asserted, n->ha_box, &ha_cells);
+	reac_headamp_asserted_render(&ha_cells, asserted, sizeof asserted);
 
 	if (refused == n->ha_refused_last && state == n->ha_state_last &&
 	    strcmp(asserted, n->ha_asserted_last) == 0)
@@ -1596,30 +1880,29 @@ int reac_sink_node_rival_box(struct reac_sink_node *n, uint8_t mac[6], unsigned 
 #define REACPW_PROP_HEALTH_QDISC_DROPS    "reac.health.qdisc-drops"
 #define REACPW_PROP_HEALTH_WAKE_LATE_US   "reac.health.wake-late-us"
 #define REACPW_PROP_HEALTH_WAKE_LEAD_US   "reac.health.wake-lead-us"
+/* reac-pw#160: silent FILLER frames sent while audio was linked (cumulative), and the
+ * master's pace trim (reac_pace_trim.h), "n/a" while the TX ring does not steer the pace. */
+#define REACPW_PROP_HEALTH_TX_UNDERRUNS   "reac.health.tx-underruns"
+#define REACPW_PROP_HEALTH_PACE_TRIM_PPM  "reac.health.pace-trim-ppm"
 /* WHAT LAUNCHES THE FRAMES under ETF: "hardware" (the NIC, mqprio + etf offload),
  * "software" (the kernel's hrtimer), read back from the kernel's own qdisc flags every
  * window; "n/a" on the thread backend. */
 #define REACPW_PROP_PACE_LAUNCH           "reac.pace.launch"
 
-/* MAIN LOOP, every tick: one RT-callback counter onto the door under `key`. Stamped when
- * it moves (and once at 0 on a fresh door), so a quiet node costs nothing. `last` is what
- * the door last showed (-1 = nothing yet). */
+/* The sink's door, in the shape reac_rt_counter_publish stamps through. */
+static void sink_counter_stamp(void *node, const struct spa_dict *dict)
+{
+	sink_door_update(node, dict);
+}
+
+/* MAIN LOOP, every tick: one RT-callback counter onto the door under `key`, through the
+ * one publisher (reac_rt_planes.h); only a sink with a door has anything to stamp. */
 static void sink_publish_counter(struct reac_sink_node *n, const _Atomic uint32_t *counter,
 				 int64_t *last, const char *key)
 {
 	if (!sink_has_door(n))
 		return;
-	uint32_t v = atomic_load_explicit(counter, memory_order_relaxed);
-	if (*last == (int64_t)v)
-		return;
-	char val[16];
-	snprintf(val, sizeof val, "%u", v);
-	struct pw_properties *props = pw_properties_new(key, val, NULL);
-	if (!props)
-		return;
-	sink_door_update(n, &props->dict);
-	pw_properties_free(props);
-	*last = (int64_t)v;
+	reac_rt_counter_publish(n, sink_counter_stamp, counter, last, key);
 }
 
 /* The count of cycles the RT callback met a bad stream buffer in (reac_rt_planes.h). */
@@ -1673,6 +1956,32 @@ static void sink_publish_health(struct reac_sink_node *n)
 		                              memory_order_relaxed) / 1000.0);
 	else
 		snprintf(rmatch, sizeof rmatch, "n/a");
+	/* Samples the level loop pinned at +-REAC_RATE_MATCH_MAX_PPM, cumulative. Not
+	 * zero means a clock outside anything a resampler should be asked to bridge. */
+	unsigned rm_clamped = atomic_load_explicit(&n->rate_match_clamped, memory_order_relaxed);
+
+	/* THE PACE TRIM, when the TX ring steers the pacer (reac_pace_trim.h): the trim, the
+	 * feedforward it rides on, and how often each was bounded. "n/a" otherwise. */
+	char ptrim[24], ptrim_line[128];
+	if (atomic_load_explicit(&n->trim.engaged, memory_order_acquire)) {
+		double tr = atomic_load_explicit(&n->trim.milli_ppm, memory_order_relaxed) / 1000.0;
+		double ff = atomic_load_explicit(&n->trim.ff_milli, memory_order_relaxed) / 1000.0;
+		snprintf(ptrim, sizeof ptrim, "%.1f", tr);
+		snprintf(ptrim_line, sizeof ptrim_line,
+		         "pace-trim %+.1f ppm on ff %+.1f (held %u, clamped %u)", tr, ff,
+		         atomic_load_explicit(&n->trim.holds, memory_order_relaxed),
+		         atomic_load_explicit(&n->trim.clamped, memory_order_relaxed));
+	} else {
+		snprintf(ptrim, sizeof ptrim, "n/a");
+		snprintf(ptrim_line, sizeof ptrim_line, "pace-trim n/a");
+	}
+	/* UNDERRUNS WITH AUDIO LINKED, this window and in all (reac-pw#160). */
+	uint64_t txu = atomic_load_explicit(&n->rt_tx_underruns, memory_order_relaxed);
+	uint64_t txu_win = txu - n->tx_underruns_last;
+	n->tx_underruns_last = txu;
+	char txund[24];
+	snprintf(txund, sizeof txund, "%llu", (unsigned long long)txu);
+	unsigned long long primed = atomic_load_explicit(&n->rt_tx_primed, memory_order_relaxed);
 
 	/* WHICH BACKEND IS REALLY ON THE WIRE, AND WHY. Read off the pacer's handle,
 	 * never off the knob: a pacer whose ETF arming was refused must not be able to
@@ -1803,6 +2112,8 @@ static void sink_publish_health(struct reac_sink_node *n)
 		REACPW_PROP_HEALTH_QDISC_DROPS,    qdrp,
 		REACPW_PROP_HEALTH_WAKE_LATE_US,   wlus,
 		REACPW_PROP_HEALTH_WAKE_LEAD_US,   wlead,
+		REACPW_PROP_HEALTH_TX_UNDERRUNS,   txund,
+		REACPW_PROP_HEALTH_PACE_TRIM_PPM,  ptrim,
 		NULL);
 	if (props) {
 		/* No node on a segment with no box, and the properties have nowhere to go —
@@ -1818,20 +2129,32 @@ static void sink_publish_health(struct reac_sink_node *n)
 		fprintf(stderr,
 		        "reac-health: drift %+.1f ppm | discard %.3f frames/s (%.3f ms/s) | "
 		        "ring %u frames (%.2f ms) | %s | tx_errors %llu | "
-		        "rate-match %s ppm | pacer %s\n",
+		        "rate-match %s ppm (clamped %u) | %s | tx-underruns %llu (%llu in all, "
+		        "primed %llu) | pacer %s\n",
 		        h->drift_ppm, h->discard_fps, h->discard_ms_per_s,
 		        h->ring_frames, h->ring_ms, etf_line,
-		        (unsigned long long)h->tx_errors, rmatch, pacer_line);
+		        (unsigned long long)h->tx_errors, rmatch, rm_clamped, ptrim_line,
+		        (unsigned long long)txu_win, (unsigned long long)txu, primed, pacer_line);
 	else
 		fprintf(stderr,
 		        "reac-health: drift %+.1f ppm | discard %.3f frames/s (%.3f ms/s) | "
 		        "ring %u frames (%.2f ms) | late %.2f/s (catchup %.2f/s, dropped %.2f/s, "
-		        "worst debt %u slots) | tx_errors %llu | rate-match %s ppm | "
-		        "pacer %s\n",
+		        "worst debt %u slots) | tx_errors %llu | rate-match %s ppm (clamped %u) | "
+		        "%s | tx-underruns %llu (%llu in all, primed %llu) | pacer %s\n",
 		        h->drift_ppm, h->discard_fps, h->discard_ms_per_s,
 		        h->ring_frames, h->ring_ms, h->late_wakes_ps,
 		        h->slots_catchup_ps, h->slots_dropped_ps, h->slot_debt_max,
-		        (unsigned long long)h->tx_errors, rmatch, pacer_line);
+		        (unsigned long long)h->tx_errors, rmatch, rm_clamped, ptrim_line,
+		        (unsigned long long)txu_win, (unsigned long long)txu, primed, pacer_line);
+	/* A FILLER IN AUDIO IS NEVER SILENT HERE AGAIN. The counter on the wire is unbroken
+	 * across one, so nothing downstream of us can see it; this line is where it shows. */
+	if (txu_win)
+		fprintf(stderr,
+		        "reac-pw: TX ring ran dry %llu time(s) in the last %.1f s with audio linked: "
+		        "%llu silent filler frame(s), %llu samples per channel replaced by silence "
+		        "under an unbroken counter (reac.health.tx-underruns)\n",
+		        (unsigned long long)txu_win, h->window_s, (unsigned long long)txu_win,
+		        (unsigned long long)txu_win * REAC_SAMPLES_PER_PKT);
 }
 
 /* MAIN LOOP: advertise the node's graph->wire delay as SPA_PARAM_ProcessLatency
@@ -1942,7 +2265,7 @@ static void on_link_io(void *data, int fd, uint32_t mask)
 {
 	(void)fd;
 	struct reac_sink_node *n = data;
-	if (!(mask & SPA_IO_IN))
+	if (!reac_io_ready(mask))
 		return;
 	enum reac_link_edge e = reac_linkmon_drain(&n->linkmon);
 	if (e == REAC_LINK_EDGE_NONE)
@@ -1981,7 +2304,9 @@ static void on_log_timer(void *data, uint64_t expirations)
 	if (n->rate_src && reac_master_has_box(&n->pacer.master))
 		reac_rx_peer_reset(n->rate_src, n->pacer.master.box_mac,
 		                   n->pacer.master.session_seq);
+	reac_graph_driver_poll(&n->gdrv, n->stream);   /* name an unnamed driver (#159) */
 	sink_publish_box_clock(n);     /* before the drain, so a change prints now */
+	(void)reac_qdisc_follow_clock(&n->qdisc, &n->pacer);
 	reac_pacer_log_drain(&n->pacer, stderr);
 	sink_door_follow(n);           /* before the publishers: a new door starts blank */
 	sink_publish_link_props(n);
@@ -2050,7 +2375,9 @@ static int sink_open_filter(struct reac_sink_node *n, const char *label)
 	snprintf(ha_sens_max, sizeof ha_sens_max, "%d", REAC_HEADAMP_SENS_MAX);
 	enum reac_headamp_refuse ha_seed_cap = sink_headamp_capability(n);
 	char ha_seed_asserted[REAC_HEADAMP_ASSERTED_MAX];
-	reac_headamp_asserted_render(&n->ha_asserted, ha_seed_asserted,
+	struct reac_headamp_cells ha_seed_cells;
+	reac_headamp_bank_cells(&n->ha_asserted, n->ha_box, &ha_seed_cells);
+	reac_headamp_asserted_render(&ha_seed_cells, ha_seed_asserted,
 	                             sizeof ha_seed_asserted);
 
 
@@ -2150,6 +2477,7 @@ static int sink_open_filter(struct reac_sink_node *n, const char *label)
 	if (pw_stream_connect(n->stream, PW_DIRECTION_INPUT, PW_ID_ANY,
 	                      PW_STREAM_FLAG_MAP_BUFFERS | PW_STREAM_FLAG_RT_PROCESS,
 	                      sparams, nsp) < 0) {
+		reac_graph_driver_reset(&n->gdrv);
 		pw_stream_destroy(n->stream);
 		n->stream = NULL;
 		return -1;
@@ -2219,11 +2547,13 @@ struct reac_sink_node *reac_sink_node_new(struct pw_loop *loop,
 	struct reac_sink_node *n = calloc(1, sizeof *n);
 	if (!n)
 		return NULL;
+	reac_graph_driver_init(&n->gdrv, "reac-playback");
 	n->loop = loop;
 	n->inst = cfg->inst;          /* used by every filter build; a box may rename it */
 	n->seg_inst = cfg->inst;      /* stable for the process: the segment never moves */
 	n->disco_ifname = cfg->ifname;
 	n->upstream_ring = cfg->upstream_ring;
+	n->upstream_quantum = cfg->upstream_quantum;
 	n->channels = 0;              /* no graph filter yet — DEFERRED to reac_sink_node_ensure */
 	n->sample_rate = cfg->sample_rate;
 	snprintf(n->label, sizeof n->label, "%s", cfg->label ? cfg->label : "");
@@ -2280,12 +2610,12 @@ struct reac_sink_node *reac_sink_node_new(struct pw_loop *loop,
 		.console = REAC_CONSOLE_CFG_IDLE,
 	};
 	pcfg.console.pace_code = cfg->pace_code;
-	pcfg.headamps = cfg->headamps;        /* master head-amp DMX table (may be NULL) */
-	pcfg.n_headamps = cfg->n_headamps;
+	pcfg.headamps = cfg->headamps;        /* master head-amp values (may be NULL) */
 	pcfg.clock_follow = cfg->clock_follow;   /* #75; 0 = free-run exactly as before */
 	pcfg.rate_asserted = cfg->rate_asserted; /* the source label starts truthful */
 	pcfg.catchup_max_slots = cfg->catchup_max_slots;  /* 0 = the measured default */
 	n->rate_match_off = cfg->rate_match_off != 0;
+	n->pace_trim_off = cfg->pace_trim_off != 0;
 	if (cfg->clock_ref) {                    /* #77; "" = designate nothing */
 		strncpy(n->clock_ref, cfg->clock_ref, sizeof n->clock_ref - 1);
 		n->clock_ref[sizeof n->clock_ref - 1] = '\0';
@@ -2394,9 +2724,9 @@ struct reac_sink_node *reac_sink_node_new(struct pw_loop *loop,
 	 * wire from the first establishment — a readback silent about a lit 48 V pin.
 	 * Below the early return, so it mirrors only a table that actually has a pacer
 	 * to put it on the wire. */
-	for (int i = 0; i < cfg->n_headamps; i++)
-		reac_headamp_asserted_set(&n->ha_asserted, cfg->headamps[i].ch,
-		                          cfg->headamps[i].param, cfg->headamps[i].value);
+	n->ha_store = cfg->headamp_store;
+	if (cfg->headamps)
+		n->ha_asserted = *cfg->headamps;
 
 
 	/* Badge-prop shadows for the (yet-to-exist) filter. Seeded to the baseline so the
@@ -2566,6 +2896,7 @@ int reac_sink_node_ensure(struct reac_sink_node *n, int channels, const char *la
 	 * live pw-dump count is still what proves the graph itself never shows both. */
 	if (n->stream) {
 		pw_stream_disconnect(n->stream);
+		reac_graph_driver_reset(&n->gdrv);
 		pw_stream_destroy(n->stream);
 		n->stream = NULL;
 	}
@@ -2593,6 +2924,7 @@ void reac_sink_node_unpublish(struct reac_sink_node *n)
 	 * are untouched, because the engine keeps driving the wire while no box is on it —
 	 * that is how the next one is found. */
 	pw_stream_disconnect(n->stream);
+	reac_graph_driver_reset(&n->gdrv);
 	pw_stream_destroy(n->stream);
 	n->stream = NULL;
 	n->position = NULL;
@@ -2677,6 +3009,11 @@ struct reac_pacer *reac_sink_node_pacer(struct reac_sink_node *n)
 	return n ? &n->pacer : NULL;
 }
 
+const struct reac_pace_trim *reac_sink_node_pace_trim(const struct reac_sink_node *n)
+{
+	return n ? &n->trim : NULL;
+}
+
 void reac_sink_node_set_rate_source(struct reac_sink_node *n, struct reac_rx *rx)
 {
 	if (n) {
@@ -2698,8 +3035,10 @@ void reac_sink_node_destroy(struct reac_sink_node *n)
 	if (n->link_src)
 		pw_loop_destroy_source(n->loop, n->link_src);
 	reac_linkmon_close(&n->linkmon);
-	if (n->stream)
+	if (n->stream) {
+		reac_graph_driver_reset(&n->gdrv);
 		pw_stream_destroy(n->stream);   /* stops process() submits first */
+	}
 	if (n->pacer_open) {
 		reac_pacer_stop(&n->pacer);     /* join the RT thread */
 		/* Final drain + counters: the shutdown summary of the establishment. */

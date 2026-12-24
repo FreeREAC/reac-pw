@@ -42,8 +42,8 @@ socket. `tools/build.sh [builddir]` compiles, sets
 
 ## The CI suite
 
-`.github/workflows/test.yml` runs `tools/ci-suite.sh` in a privileged `fedora:44`
-container, against the libreac packages of the FreeMixer channel, which `dnf builddep
+`.github/workflows/test.yml` runs `tools/ci-suite.sh` in a privileged `fedora:45`
+container, against the libreac packages of the FreeREAC channel, which `dnf builddep
 packaging/reac-pw.spec` installs at the floor the spec declares (`libreac-devel`,
 `libreac-transport-devel` and `libreac-tests`, which carries `fake_box`, the far end several tests
 drive). The same script runs on a desk with those packages installed:
@@ -56,6 +56,10 @@ It builds against the installed libreac, runs the unit suite,
 then the `netns` suite, and fails if any namespace test did not report OK. With a
 reac-protocol checkout it also builds against perturbed protocol facts
 (`tools/facts-perturb-check.sh`).
+
+`tests/on-installed-libreac.sh` is the quick part alone, about a minute: every test outside `netns` and
+`load`, on the libreac that is installed. As root on Fedora it installs what it needs first. The CI of
+libreac runs it on the packages of each change there, before the change is merged.
 
 ## Tools
 

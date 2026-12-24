@@ -5,7 +5,10 @@
 # THE WHOLE SUITE, WHERE IT CAN FAIL. The body of .github/workflows/test.yml (audit
 # 2026-09-24, H3), kept here so the same thing runs on a desk:
 #
-#   tools/ci-suite.sh [builddir] [reac-protocol-checkout]
+#   tools/ci-suite.sh [--quick] [builddir] [reac-protocol-checkout]
+#
+# --quick stops after the first half, the tests outside `netns` and `load`: the entrance of
+# tests/on-installed-libreac.sh.
 #
 # Builds reac-pw against the INSTALLED libreac packages and runs the suite the way the RPM %check
 # does: everything but `netns` and `load` in parallel, then `netns` one at a time. fake_box, the far
@@ -20,6 +23,8 @@
 # release job read `Ok: 0 Fail: 0 Skipped: 30` as a pass. The verdict below is read from
 # meson's own per-test result, never from a count.
 set -uo pipefail
+QUICK=
+[ "${1:-}" != --quick ] || { QUICK=1; shift; }
 BUILD="${1:-build-ci}"
 RP="${2:-}"
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -38,6 +43,7 @@ meson compile -C "$HERE/$BUILD" || exit 1
 
 rc=0
 meson test -C "$HERE/$BUILD" --no-suite netns --no-suite load --print-errorlogs || rc=1
+[ -z "$QUICK" ] || exit $rc
 cp "$HERE/$BUILD/meson-logs/testlog.json" "$HERE/$BUILD/meson-logs/testlog-unit.json"
 meson test -C "$HERE/$BUILD" --no-suite load --suite netns --num-processes 1 --print-errorlogs || rc=1
 

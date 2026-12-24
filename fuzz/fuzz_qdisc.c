@@ -22,11 +22,12 @@
 
 #include "fuzz.h"
 
-/* reac_qdisc.c's policy half (arm, disarm, release) calls libreac-transport, which no
- * harness links. This harness never calls that half; these stand-ins only let the
- * file link, and answer as a host with no qdisc support would. */
+/* reac_qdisc.c's policy half (arm, disarm, release, follow the clock) calls
+ * libreac-transport, which no harness links. This harness never calls that half; these
+ * stand-ins only let the file link, and answer as a host with no qdisc support would. */
 #include <errno.h>
 #include <reac/transport/reac_etf_qdisc.h>
+#include <reac/transport/reac_pacer.h>
 enum reac_etf_qdisc_state reac_etf_qdisc_state(int ifindex, char *root_kind, size_t cap)
 {
 	(void)ifindex;
@@ -77,6 +78,19 @@ const char *reac_etf_qdisc_fix(int err)
 	return "";
 }
 
+/* no pacer here, so no launch queue is stale */
+uint32_t reac_pacer_launch_queue_stale(const struct reac_pacer *p)
+{
+	(void)p;
+	return 0;
+}
+
+void reac_pacer_launch_queue_renewed(struct reac_pacer *p, uint32_t hold)
+{
+	(void)p;
+	(void)hold;
+}
+
 /* contract: libreac 1.10.0 include/reac/transport/reac_etf_qdisc.h:42 (the qdisc's delta,
  * 300000 ns) */
 #define ETF_DELTA_US  300u
@@ -97,16 +111,16 @@ static FUZZ_NOINLINE void check_slots(int got, unsigned lead_us, int fps)
 {
 	/* The catch-up budget is the lead past the qdisc's delta, in slots at fps, rounded
 	 * down, at least 1 and at most 1000000; no frame rate is 1.
-	 * contract: src/reac_qdisc.h:145-166
-	 * mutant: src/reac_qdisc.c:313 `lead_us - delta_us` -> `lead_us`
+	 * contract: src/reac_qdisc.h:163-184
+	 * mutant: src/reac_qdisc.c:346 `lead_us - delta_us` -> `lead_us`
 	 * input: lead-2500-at-8000
-	 * mutant: src/reac_qdisc.c:318 `if (n < 1)` -> `if (n < 0)`
+	 * mutant: src/reac_qdisc.c:351 `if (n < 1)` -> `if (n < 0)`
 	 * input: lead-inside-delta
-	 * mutant: src/reac_qdisc.c:310 `if (fps <= 0)` -> `if (0)`
+	 * mutant: src/reac_qdisc.c:343 `if (fps <= 0)` -> `if (0)`
 	 * input: negative-rate
-	 * mutant: src/reac_qdisc.c:320 `if (n > 1000000ull)` -> `if (0)`
+	 * mutant: src/reac_qdisc.c:353 `if (n > 1000000ull)` -> `if (0)`
 	 * input: lead-max-at-max-rate
-	 * mutant: src/reac_qdisc.c:313 `unsigned usable` -> `unsigned short usable`
+	 * mutant: src/reac_qdisc.c:346 `unsigned usable` -> `unsigned short usable`
 	 * input: lead-past-16-bits */
 	if (got != slots_of(lead_us, fps))
 		abort();

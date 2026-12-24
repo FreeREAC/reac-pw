@@ -30,20 +30,36 @@
 
 #define CHK(c) do { if (!(c)) { fprintf(stderr, "FAIL: %s (line %d)\n", #c, __LINE__); return 1; } } while (0)
 
-/* Pack/unpack round-trip: the atomicity primitive the whole handoff rests on. */
+/* The box the commands are for: every bit pattern of an address has to survive the word. */
+#define BOX 0xf040abc408bdull
+
+/* Pack/unpack round-trip: the atomicity primitive the whole handoff rests on. Every cell a
+ * table can hold comes back whole; which those are is the word's own condition, and libreac
+ * says it (reac_headamp_cell_ok). */
 static int test_pack(void)
 {
-	for (int ch = 0; ch < REAC_MAX_CHANNELS; ch++) {
+	int held[REAC_HEADAMP_NPARAMS] = { 0 };
+
+	for (int ch = 0; ch <= UINT8_MAX; ch++) {
 		for (int p = 0; p < REAC_HEADAMP_NPARAMS; p++) {
-			uint8_t v = (uint8_t)((ch * 7 + p * 13) % REAC_HEADAMP_SENS_STEPS);
-			uint32_t w = reac_headamp_pack((uint8_t)ch, (uint8_t)p, v);
-			uint8_t rc, rp, rv;
-			reac_headamp_unpack(w, &rc, &rp, &rv);
-			if (rc != ch || rp != p || rv != v)
-				return 0;
+			for (int v = 0; v <= UINT8_MAX; v++) {
+				uint64_t rm;
+				uint8_t rc, rp, rv;
+
+				if (!reac_headamp_cell_ok((uint8_t)ch, (uint8_t)p, (uint8_t)v))
+					continue;
+				reac_headamp_unpack(reac_headamp_pack(BOX, (uint8_t)ch, (uint8_t)p, (uint8_t)v),
+				                    &rm, &rc, &rp, &rv);
+				if (rm != BOX || rc != ch || rp != p || rv != v)
+					return 0;
+				held[p]++;
+			}
 		}
 	}
-	return 1;
+	/* on and off for the switches, more than that for the gain */
+	return held[REAC_HEADAMP_PHANTOM] == 2 * REAC_HEADAMP_MAX_CH &&
+	       held[REAC_HEADAMP_PAD] == 2 * REAC_HEADAMP_MAX_CH &&
+	       held[REAC_HEADAMP_SENS] > 2 * REAC_HEADAMP_MAX_CH;
 }
 
 /* ---- concurrency stressor -------------------------------------------------- */
@@ -66,7 +82,7 @@ static void *writer(void *arg)
 	struct writer_ctx *w = arg;
 	for (long i = 0; i < WRITER_CMDS; i++) {
 		uint8_t ch = (uint8_t)(i % REAC_MAX_CHANNELS);
-		reac_pacer_headamp_set(w->p, ch, REAC_HEADAMP_SENS, VAL(ch));
+		reac_pacer_headamp_set(w->p, BOX, ch, REAC_HEADAMP_SENS, VAL(ch));
 	}
 	atomic_store_explicit(&w->done, 1, memory_order_release);
 	return NULL;
@@ -83,6 +99,7 @@ int main(void)
 		struct reac_pacer p;
 		memset(&p, 0, sizeof p);
 		reac_headamp_tx_init(&p.headamp);
+		p.headamp_mac = BOX;
 
 		/* Nothing queued yet: the table is inactive and silent. */
 		uint8_t ch, pr, v;
@@ -91,7 +108,7 @@ int main(void)
 
 		/* A controller sets phantom on ch 5. Enqueue (producer) then drain
 		 * (consumer) — the table arms and emits the change as an edge. */
-		CHK(reac_pacer_headamp_set(&p, 5, REAC_HEADAMP_PHANTOM, 1) == 1);
+		CHK(reac_pacer_headamp_set(&p, BOX, 5, REAC_HEADAMP_PHANTOM, 1) == 1);
 		CHK(reac_pacer_headamp_drain(&p) == 1);
 		CHK(p.headamp.active == 1);
 		CHK(reac_headamp_tx_next(&p.headamp, &ch, &pr, &v) == 1);
@@ -99,14 +116,14 @@ int main(void)
 		CHK(reac_headamp_tx_next(&p.headamp, &ch, &pr, &v) == 0);  /* edge consumed */
 
 		/* A live change to the SAME cell mutates it and re-emits (no restart). */
-		CHK(reac_pacer_headamp_set(&p, 5, REAC_HEADAMP_PHANTOM, 0) == 1);
+		CHK(reac_pacer_headamp_set(&p, BOX, 5, REAC_HEADAMP_PHANTOM, 0) == 1);
 		CHK(reac_pacer_headamp_drain(&p) == 1);
 		CHK(reac_headamp_tx_next(&p.headamp, &ch, &pr, &v) == 1);
 		CHK(ch == 5 && pr == REAC_HEADAMP_PHANTOM && v == 0);
 
 		/* Multiple commands drained in one pass all reach the table. */
-		CHK(reac_pacer_headamp_set(&p, 1, REAC_HEADAMP_SENS, 0x10) == 1);
-		CHK(reac_pacer_headamp_set(&p, 2, REAC_HEADAMP_PAD, 1) == 1);
+		CHK(reac_pacer_headamp_set(&p, BOX, 1, REAC_HEADAMP_SENS, 0x10) == 1);
+		CHK(reac_pacer_headamp_set(&p, BOX, 2, REAC_HEADAMP_PAD, 1) == 1);
 		CHK(reac_pacer_headamp_drain(&p) == 2);
 		int got_sens = 0, got_pad = 0;
 		for (int i = 0; i < 8; i++) {
@@ -124,9 +141,10 @@ int main(void)
 		struct reac_pacer p;
 		memset(&p, 0, sizeof p);
 		reac_headamp_tx_init(&p.headamp);
+		p.headamp_mac = BOX;
 		int queued = 0;
 		for (int i = 0; i < REAC_HEADAMP_CMD_RING + 32; i++)
-			queued += reac_pacer_headamp_set(&p, 0, REAC_HEADAMP_SENS, 1);
+			queued += reac_pacer_headamp_set(&p, BOX, 0, REAC_HEADAMP_SENS, 1) == 1;
 		CHK(queued == REAC_HEADAMP_CMD_RING);              /* exactly capacity accepted */
 		CHK(atomic_load(&p.ha_cmd_drops) == 32);           /* the rest dropped, counted */
 		CHK(reac_pacer_headamp_drain(&p) == REAC_HEADAMP_CMD_RING);
@@ -140,6 +158,7 @@ int main(void)
 		struct reac_pacer p;
 		memset(&p, 0, sizeof p);
 		reac_headamp_tx_init(&p.headamp);
+		p.headamp_mac = BOX;
 
 		struct writer_ctx w = { .p = &p };
 		atomic_store(&w.done, 0);

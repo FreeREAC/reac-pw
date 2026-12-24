@@ -3,16 +3,19 @@
 #
 # THE libFuzzer HARNESSES OF fuzz/ (fuzz/README.md), on every push to main and every pull
 # request: reac-pw's own readers of the config file, the `--box` pin, the three Props
-# control writes and the two rtnetlink replies, each built with clang under
+# control writes, the two rtnetlink replies, the frames of a guarded port and those of a
+# wire that is knocked on, each built with clang under
 # AddressSanitizer and UndefinedBehaviorSanitizer and fuzzed for 60 s from its seed corpus;
 # every patch of fuzz/sabotage/ found at the check it names; every check's own record met;
 # every check reached and each harness at its coverage floor; the corpus current; and each
-# harness linked fully static. An input that crashes a harness is uploaded as the
-# fuzz-findings artifact.
+# harness that links no libreac linked fully static. An input that crashes a harness is
+# uploaded as the fuzz-findings artifact.
 #
 # libreac IS THE PUBLISHED PACKAGE, as in test.yml: `dnf builddep packaging/reac-pw.spec`
 # installs its -devel packages from the OpenMixer channel, in the range the spec declares,
-# and only their headers are used. No harness links libreac.
+# and most harnesses use only their headers. The stored preamp values, the port ear and the
+# knock link the library, as the daemon does; no libreac source is fetched to compile it in,
+# and the package has no static library, so those three have no static build here.
 
 name: fuzz
 
@@ -26,9 +29,9 @@ permissions:
 
 jobs:
   fuzz:
-    name: fuzz the config, control and netlink readers
+    name: fuzz the config, control, netlink and wire readers
     runs-on: ubuntu-latest
-    # a backstop: fuzz-run spends 60 s on each of seven harnesses and the rest runs seeds
+    # a backstop: fuzz-run spends 60 s on each of ten harnesses and the rest runs seeds
     # only, so the job ends well inside it
     timeout-minutes: 40
     container:
@@ -41,15 +44,15 @@ jobs:
 
       - uses: actions/checkout@v4
 
-      # the channel, then what the spec BuildRequires: the libreac, libreac-transport and
-      # SPA headers, in the range the spec declares (it is declared there and nowhere else)
+      # the channel, then what the spec BuildRequires: libreac, libreac-transport and the SPA
+      # headers, in the range the spec declares (it is declared there and nowhere else)
       - name: Add the FreeREAC repository
         uses: Open-Mixer/.github/.github/actions/add-openmixer@openmixer-v1
         with:
           base-url: https://freereac.github.io
           release-package: freereac-release
 
-      - name: libreac and PipeWire headers, from the spec
+      - name: libreac and the PipeWire headers, from the spec
         run: dnf builddep -y --setopt=retries=10 packaging/reac-pw.spec
 
       # fuzz-records and fuzz-sabotage apply each patch with git and restore it with git
@@ -80,7 +83,7 @@ jobs:
       - name: Hold the coverage floor
         run: make -C fuzz fuzz-coverage
 
-      - name: Each harness linked fully static, over its corpus
+      - name: Each harness that links no libreac linked fully static, over its corpus
         run: make -C fuzz fuzz-static
 
       - name: Upload the crashing inputs

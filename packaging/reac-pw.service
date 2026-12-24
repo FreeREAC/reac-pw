@@ -40,6 +40,9 @@ ExecStart=/usr/bin/reac-pw
 # run in the operator's PipeWire session bus
 Restart=on-failure
 RestartSec=2
+# The preamp values (48 V, pad, gain) a console set on each segment. They are kept here, and
+# a restart sends the box the values it had (docs/ENV-KNOBS.md, "What the daemon keeps").
+StateDirectory=reac-pw
 # realtime scheduling for the audio path (MiniPC PREEMPT_RT)
 LimitRTPRIO=95
 LimitMEMLOCK=infinity

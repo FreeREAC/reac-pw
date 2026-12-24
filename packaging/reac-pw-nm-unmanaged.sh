@@ -42,14 +42,9 @@ IP=${REACPW_NM_IP:-ip}
 
 say() { echo "reac-pw-nm-unmanaged: $*" >&2; }
 
-# A Linux interface name: 1-15 bytes, no '/', no whitespace, not '.' or '..'. Anything
-# else in the drop-in or in sysfs is not written back.
-valid_name() {
-    case $1 in
-        ''|.|..|*/*|*' '*|*'	'*|*';'*|*','*) return 1 ;;
-    esac
-    [ "${#1}" -le 15 ]
-}
+# A name in the drop-in or in sysfs that valid_name refuses is not written back.
+# shellcheck source=packaging/reac-pw-ifname.sh
+. "$(dirname "$0")/reac-pw-ifname.sh" || exit 1
 
 # The interfaces this script's own drop-in names, one per line.
 known() {

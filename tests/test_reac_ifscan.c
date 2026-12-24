@@ -447,12 +447,11 @@ static void t_virtual_excluded_from_scan(void)
 }
 
 /* THE NAMES IN THIS FILE ARE MADE UP (enp1s0, reac-ghost0, ...), AND THE TEST IS ABOUT THE
- * TABLE AND THE NETLINK PARSER, NOT ABOUT THE HOST. libreac main's scan lets only a physical
+ * TABLE AND THE NETLINK PARSER, NOT ABOUT THE HOST. libreac's scan lets only a physical
  * NIC or a VLAN on one in (read from the host's /sys/class/net), so on a machine without an
  * enp1s0 every case that goes through the gate failed. reac_ifscan_set_allow_virtual("*") is
  * the opt-in libreac documents for exactly the namespace and unit suites; the gate's own
- * decision is libreac's test_ifscan_physical. This file is built against libreac main only
- * (tests/ifscan-against-libreac-main.sh). */
+ * decision is libreac's test_ifscan_physical. */
 int main(void)
 {
 	reac_ifscan_set_allow_virtual("*");

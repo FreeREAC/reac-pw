@@ -1,0 +1,16 @@
+Breaks the check of fuzz/fuzz_saved.c:365 (a changed configured value overrules the first box alone).
+Caught by the seed input "configured-changed-second" of fuzz_saved.
+
+diff --git a/src/reac_headamp_saved.c b/src/reac_headamp_saved.c
+index e84fbe0..9428a70 100644
+--- a/src/reac_headamp_saved.c
++++ b/src/reac_headamp_saved.c
+@@ -194,7 +194,7 @@ void reac_headamp_saved_configure(struct reac_headamp_bank *b,
+ 		*kept = b->box[i];
+ 		for (int ch = 0; ch < REAC_HEADAMP_MAX_CH; ch++)
+ 			for (int p = 0; p < REAC_HEADAMP_NPARAMS; p++)
+-				if (now.every.set[ch][p] &&
++				if (i == 0 && now.every.set[ch][p] &&
+ 				    (!b->every.set[ch][p] ||
+ 				     b->every.value[ch][p] != now.every.value[ch][p]))
+ 					kept->own.set[ch][p] = kept->own.value[ch][p] = 0;
