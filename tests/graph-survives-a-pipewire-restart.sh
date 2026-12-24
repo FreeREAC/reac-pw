@@ -85,8 +85,8 @@ seg_nodes() { nodes_of "$1" | awk -v s="$2" '$3 == s'; }
 ip link add gpr0 type veth peer name gprb0 || exit 90
 unshare -n -m bash -c 'mount -t sysfs sysfs /sys 2>/dev/null; exec sleep 900' &
 NSPID=$!
-for i in $(seq 20); do nsenter -t $NSPID -n -m true 2>/dev/null && break; sleep 0.1; done
-nsenter -t $NSPID -n -m true 2>/dev/null || {
+for i in $(seq 100); do [ "$(cat /proc/$NSPID/comm 2>/dev/null)" = sleep ] && break; sleep 0.1; done
+[ "$(cat /proc/$NSPID/comm 2>/dev/null)" = sleep ] || {
 	echo "SKIP: no nested network+mount namespace for the peer end"; exit 77; }
 in_peer="nsenter -t $NSPID -n -m"
 ip link set gprb0 netns $NSPID || exit 90

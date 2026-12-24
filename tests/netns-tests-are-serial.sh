@@ -16,6 +16,12 @@
 # with its flags -- never on a hand-kept list. The pattern carries a flag so that prose
 # ABOUT the tool (this comment included) is not read as a test that mints one.
 #
+# AND EVERY FAR END IS WAITED FOR. The child that holds it is started with
+# `unshare -n ... sleep N &` and is in OUR namespace until it has split off. `nsenter` into
+# it succeeds before that too, so it says nothing: a wire "moved" then stays here, and the
+# box runs without it (2026-12-24, "the box on the parent was never HEARD"). The child is
+# ready when it has BECOME the sleep: the namespace, and its /sys, come before that.
+#
 # POSITIVE CONTROL FIRST: an empty scan and a fully tagged tree look identical, so this
 # refuses to pass until it has found namespace tests to check.
 set -u
@@ -25,7 +31,7 @@ SPEC=packaging/reac-pw.spec
 [ -f "$MB" ] && [ -f "$SPEC" ] || { echo "FAIL: run from the reac-pw tree ($MB / $SPEC)"; exit 1; }
 
 FAIL=0
-found=0 tagged=0
+found=0 tagged=0 ends=0
 for f in tests/*.sh; do
 	# THIS FILE NAMES THE PATTERN, IT DOES NOT MINT A NAMESPACE -- the one exemption, and
 	# it is by path so no other script can claim it.
@@ -45,6 +51,13 @@ for f in tests/*.sh; do
 		echo "      with the other namespace tests and flakes the rpm %check."
 		FAIL=1
 	fi
+	far=$(grep -cE "^[[:space:]]*unshare -n .*sleep [0-9]+'? *&" "$f")
+	waits=$(grep -cE 'for .*/proc/\$[A-Za-z]+/comm .* = sleep \] && break' "$f")
+	ends=$((ends + far))
+	[ "$far" = "$waits" ] || {
+		echo "FAIL: $f starts $far far end(s) and waits for $waits of them to split off:"
+		echo "      wait until /proc/PID/comm says sleep, as the other namespace tests do."
+		FAIL=1; }
 done
 
 # The control: the scan must have found the namespace tests. A zero here means the scan
@@ -53,6 +66,7 @@ done
 	echo "FAIL: only $found namespace test(s) found in tests/ — this scan is broken, and a"
 	echo "      broken scan reports a clean tree exactly the way a clean tree does."
 	FAIL=1; }
+[ "$ends" -ge 10 ] || { echo "FAIL: only $ends far end(s) found in tests/ — this scan is broken"; FAIL=1; }
 
 # AND THE PACKAGE HAS TO ACTUALLY RUN IT SERIALLY. A suite nothing passes --num-processes 1
 # to is a label.
@@ -62,5 +76,5 @@ grep -q -- '--no-suite netns' "$SPEC" || {
 	echo "FAIL: $SPEC %check does not exclude the netns suite from its parallel run —"
 	echo "      those tests would run twice, the second time in parallel."; FAIL=1; }
 
-[ "$FAIL" = 0 ] && echo "OK: $tagged/$found namespace tests are in the netns suite, and the rpm %check runs that suite serially"
+[ "$FAIL" = 0 ] && echo "OK: $tagged/$found namespace tests are in the netns suite, the rpm %check runs that suite serially, and $ends far ends are waited for"
 exit $FAIL

@@ -109,8 +109,8 @@ for o in d:
 # still DOWN and is raised there, so our end gets carrier and the wire stays silent.
 unshare -n sleep 600 &
 NSPID=$!
-for i in $(seq 20); do nsenter -t $NSPID -n true 2>/dev/null && break; sleep 0.1; done
-nsenter -t $NSPID -n true 2>/dev/null || {
+for i in $(seq 100); do [ "$(cat /proc/$NSPID/comm 2>/dev/null)" = sleep ] && break; sleep 0.1; done
+[ "$(cat /proc/$NSPID/comm 2>/dev/null)" = sleep ] || {
 	echo "SKIP: no nested network namespace for the peer end"; exit 77; }
 ip link add ha0 type veth peer name pha0 || exit 90
 ip link set pha0 netns $NSPID || exit 90
