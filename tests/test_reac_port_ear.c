@@ -24,12 +24,16 @@ static const uint8_t BOX[6]   = { 0x00, 0x40, 0xab, 0xc4, 0x80, 0x41 };
 static const uint8_t BCAST[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
 static struct reac_own_macs own;
 
-static size_t desk(uint8_t *f, const uint8_t src[6], int announce)
+/* The size of every buffer here, which is what libreac asks for. REAC_FRAME_BYTES would tie the test to
+ * the real protocol: the copy finder changes that number here and not in libreac. */
+#define ROOM 2048
+
+static size_t desk(uint8_t f[ROOM], const uint8_t src[6], int announce)
 {
 	static struct reac_master m;
 	float *none[1] = { NULL };
 	reac_master_init(&m, src, NULL, REAC_PKT_RATE_96K);
-	const size_t n = (size_t)reac_downstream_build(f, REAC_FRAME_BYTES, none, 0, REAC_SAMPLES_PER_PKT, 7, src);
+	const size_t n = (size_t)reac_downstream_build(f, ROOM, none, 0, REAC_SAMPLES_PER_PKT, 7, src);
 	if (announce)
 		reac_master_stamp(&m, f, REAC_M_EMIT_ANNOUNCE, 0);
 	return n;
@@ -37,7 +41,7 @@ static size_t desk(uint8_t *f, const uint8_t src[6], int announce)
 
 static void desk_streams(struct reac_port_ear *e, uint16_t vid, const uint8_t src[6], uint64_t at)
 {
-	uint8_t f[2048];
+	uint8_t f[ROOM];
 	/* One announce, then sampled filler: 125 a second is what one in 64 leaves. */
 	for (int k = 0; k < 12; k++)
 		reac_port_ear_feed(e, vid, f, desk(f, src, k == 0), &own, at + (uint64_t)k * 8 * MS);
@@ -47,7 +51,7 @@ int main(void)
 {
 	struct reac_port_ear e;
 	struct reac_port_master m[4];
-	uint8_t f[2048];
+	uint8_t f[ROOM];
 	int un;
 	own.n = 1;
 	memcpy(own.mac[0], OURS, 6);
