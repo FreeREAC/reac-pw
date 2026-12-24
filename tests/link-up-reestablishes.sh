@@ -22,10 +22,10 @@
 # loudly instead of passing an "and no spurious edges" check by being deaf.
 #
 # Runs entirely inside an unprivileged user+net namespace on its own dummy interface, so it
-# cannot perturb a live REAC segment. Skips (77) where the namespace or PipeWire is
-# unavailable.
+# cannot perturb a live REAC segment. Skips (77) where the namespace is unavailable.
 set -u
 . "$(dirname "$0")/facts.sh"   # FACT_<NAME>: the protocol's numbers, from their one declaration
+. "$(dirname "$0")/no-graph.sh"   # the daemon started here reaches nobody's sound server
 BIN="${1:?usage: $0 /path/to/reac-pw}"
 SKIP=77
 
@@ -54,9 +54,11 @@ ip link set reac-t0 up
 PID=$!
 sleep 5
 kill -0 $PID 2>/dev/null || {
-	echo "daemon never got running — no PipeWire in this namespace?"
+	# It runs without a sound server, so no machine explains this: a FAIL, as in
+	# iface-vanish-exits.sh.
+	echo "daemon-died at start"
 	tail -3 "$LOG"
-	exit 77
+	exit 91
 }
 
 # Far enough apart to be two transitions: a flap that resolves inside one drain is
