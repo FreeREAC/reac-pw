@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
-"""omx-wire-probe: one-way latency and drops of REAC frames over a real cable, both ends on one host.
+"""cable-soak-probe: one-way latency and drops of REAC frames over a real cable, both ends on one host.
 
-Usage (root):  omx-wire-probe.py NETNS_A IF_A NETNS_B IF_B SECONDS
+Usage (root):  cable-soak-probe.py NETNS_A IF_A NETNS_B IF_B SECONDS
 
-The two ends of the cable are two NICs of ONE box, each in its own network namespace. An AF_PACKET socket stays bound
+The two ends of the cable are two network ports of ONE machine, each in its own network namespace. An AF_PACKET socket stays bound
 to the namespace it was opened in, so this one process opens a socket on IF_A inside NETNS_A and one on IF_B inside
 NETNS_B. Both see every frame their NIC sends AND receives, stamped by the kernel (SO_TIMESTAMPNS) on ONE clock. A REAC
 frame (EtherType 0x8819) carries a 16-bit LE counter at [14:16] that steps by one per frame per talker, so a frame seen
@@ -18,7 +18,7 @@ leaving one end is matched by (source MAC, counter) with the same frame arriving
 A frame the probe itself lost (the kernel's PACKET_STATISTICS tp_drops on either socket) is NOT a wire drop: it is
 reported on its own line and makes the run NOT MEASURED, never green. An absence claim needs a capture that held.
 
-Output: one 'dir' line per direction, a 'capture' line, then 'OMX-WIRE ok|FAILED|NOT-MEASURED'. Exit 0 / 1 / 2.
+Output: one 'dir' line per direction, a 'capture' line, then 'CABLE-SOAK ok|FAILED|NOT-MEASURED'. Exit 0 / 1 / 2.
 """
 import ctypes
 import errno
@@ -216,17 +216,17 @@ def main() -> int:
           f"enetdown={down[sb]} seconds={secs_f:g}")
     if da or db or not by_src:
         why = "the probe itself lost frames" if (da or db) else "no REAC talker seen on either end"
-        print(f"OMX-WIRE NOT-MEASURED: {why}")
+        print(f"CABLE-SOAK NOT-MEASURED: {why}")
         return 2
     # a frame lost on the wire is both unmet (dropped) and a hole at the far end (gaps): either one is red, never summed
     lost = sum(d.dropped for d in by_src.values())
     holes = sum(d.gaps for d in by_src.values())
     silent = [d.name for d in by_src.values() if d.arrived == 0]
     if lost or holes or silent:
-        print(f"OMX-WIRE FAILED: {lost} frames dropped, {holes} counter gaps at the receiving ends"
+        print(f"CABLE-SOAK FAILED: {lost} frames dropped, {holes} counter gaps at the receiving ends"
               + (f"; nothing arrived on {', '.join(silent)}" if silent else ""))
         return 1
-    print(f"OMX-WIRE ok: {len(by_src)} directions, 0 frames lost in {secs_f:g} s")
+    print(f"CABLE-SOAK ok: {len(by_src)} directions, 0 frames lost in {secs_f:g} s")
     return 0
 
 

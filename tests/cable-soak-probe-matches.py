@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
-# THE omx-wire PROBE MATCHES A FRAME'S DEPARTURE WITH ITS ARRIVAL IN EITHER ORDER, AND CALLS ONLY A REAL LOSS A LOSS.
+# THE cable-soak PROBE MATCHES A FRAME'S DEPARTURE WITH ITS ARRIVAL IN EITHER ORDER, AND CALLS ONLY A REAL LOSS A LOSS.
 #
-# tools/omx-wire-probe.py reads two sockets in turn, one at each end of a cable, so a frame's arrival is often read
-# before its departure. Its first rehearsal on omx (veth, 2026-11-13) reported 14330 "dropped" frames on a wire whose
-# receiving ends saw every counter step by one; then, one false loss per run at the window's start; then one per run on
-# a reader that fell behind. Each was the probe, never the wire. This holds the matcher (class Direction) to the four
-# orders and to the one loss that is real, with no socket, no root and no wire, so it NEVER SKIPS.
+# tools/cable-soak-probe.py reads two sockets in turn, one at each end of a cable, so a frame's arrival is often read
+# before its departure, and a reader that fell behind still holds arrivals. Neither is a loss on the wire. This holds the
+# matcher (class Direction) to every order and to the one loss that is real, with no socket, no root and no wire.
 import importlib.util
 import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-spec = importlib.util.spec_from_file_location("probe", os.path.join(HERE, "..", "tools", "omx-wire-probe.py"))
+spec = importlib.util.spec_from_file_location("probe", os.path.join(HERE, "..", "tools", "cable-soak-probe.py"))
 probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
 W = probe.MATCH_WINDOW_NS
@@ -78,5 +76,5 @@ d.rx(7, 900)
 d.expire(900 + W + 1)
 expect(d.unmatched_rx == 1 and d.dropped == 0, "an arrival with no departure: unmatched, never a drop", d)
 
-print("omx-wire probe matcher %s (%d failed)" % ("FAILED" if failed else "ok", failed))
+print("cable-soak probe matcher %s (%d failed)" % ("FAILED" if failed else "ok", failed))
 sys.exit(1 if failed else 0)

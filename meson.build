@@ -1694,9 +1694,9 @@ python3 = find_program('python3', required : true)
 test('sink_buffer_pairing', python3,
   args : [meson.current_source_dir() / 'tests' / 'test_sink_buffer_pairing.py'])
 
-# --- the matcher of tools/omx-wire-probe.py: no socket, no root, no wire, so it never skips ---
-test('omx_wire_probe_matches', python3,
-  args : [meson.current_source_dir() / 'tests' / 'omx-wire-probe-matches.py'])
+# --- the matcher of tools/cable-soak-probe.py: no socket, no root, no wire, so it never skips ---
+test('cable_soak_probe_matches', python3,
+  args : [meson.current_source_dir() / 'tests' / 'cable-soak-probe-matches.py'])
 
 # --- unit test: reac.box.mac, from a wire frame to the node property ----------
 # The seam, not the formatter: real cold-connect / config-announce / BYE frames
