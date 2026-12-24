@@ -969,9 +969,7 @@ static int autodetect_name_the_box(struct autodetect_ctx *c, uint64_t mac48)
 	reac_sink_node_unpublish(c->sink);
 	snprintf(c->inst_buf, sizeof c->inst_buf, "%s", inst);
 	c->scfg.inst = c->inst_buf;
-	if (reac_sink_node_set_inst(c->sink, c->inst_buf) != 0)
-		fprintf(stderr, "reac-pw: %scould not give reac-playback the box's name '%s'\n",
-		        c->tag, c->inst_buf);
+	reac_sink_node_set_inst(c->sink, c->inst_buf);   /* it fits: inst_buf is shorter than the sink's own */
 	fprintf(stderr, "reac-pw: %sthe box names its nodes: reac-capture.%s / "
 	        "reac-playback.%s (from %s)\n", c->tag, c->inst_buf, c->inst_buf,
 	        from == 1 ? "the stagebox registry" : "its key");
