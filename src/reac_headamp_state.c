@@ -43,40 +43,7 @@ const char *reac_headamp_cfg_state(int box_master, int channels, int base)
 		: REAC_HEADAMP_STATE_UNAVAILABLE;
 }
 
-void reac_headamp_asserted_init(struct reac_headamp_asserted *t)
-{
-	if (t)
-		memset(t, 0, sizeof *t);
-}
-
-/* The same per-param range gate the send table applies, so a cell accepted here
- * is one reac_headamp_tx_set would accept too. */
-static int value_in_range(uint8_t param, uint8_t value)
-{
-	switch (param) {
-	case REAC_HEADAMP_PHANTOM:
-	case REAC_HEADAMP_PAD:
-		return value <= 1;
-	case REAC_HEADAMP_SENS:
-		return value <= REAC_HEADAMP_SENS_MAX;
-	default:
-		return 0;
-	}
-}
-
-int reac_headamp_asserted_set(struct reac_headamp_asserted *t, uint8_t ch,
-                              uint8_t param, uint8_t value)
-{
-	if (!t || ch >= REAC_HEADAMP_MAX_CH || param >= REAC_HEADAMP_NPARAMS)
-		return -1;
-	if (!value_in_range(param, value))
-		return -1;
-	t->value[ch][param] = value;
-	t->set[ch][param] = 1;
-	return 0;
-}
-
-size_t reac_headamp_asserted_render(const struct reac_headamp_asserted *t,
+size_t reac_headamp_asserted_render(const struct reac_headamp_cells *t,
                                     char *buf, size_t buflen)
 {
 	size_t used = 0;                  /* the snprintf return convention: what it WOULD take */

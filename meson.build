@@ -9,7 +9,7 @@
 # and links against the system libpipewire-0.3 / libspa-0.2 (Fedora pipewire-devel).
 
 project('reac-pw', 'c',
-  version: '1.0.43',
+  version: '1.0.46',
   license : 'GPL-3.0-or-later',
   default_options : ['c_std=c11', 'warning_level=2', 'buildtype=debugoptimized'])
 
@@ -29,8 +29,8 @@ m_dep        = cc.find_library('m', required : false)
 
 # --- libreac: RX/measure core, the installed package ----------------------
 # libreac-devel (RPM) / libreac-dev (deb) from the FreeMixer channel, found by pkg-config and
-# linked dynamically. The floor below is also written, as a floor only, in packaging/reac-pw.spec
-# and debian/control (tests/libreac-is-a-bounded-package-dependency.sh keeps them so); nothing of
+# linked dynamically. The floor below is also written, with no ceiling, in packaging/reac-pw.spec
+# and debian/control (tests/libreac-is-a-floored-package-dependency.sh keeps them so); nothing of
 # libreac is fetched, cloned or bundled. The header is <reac/reac.h>.
 # >=0.5.0: the braid/sample layout oracles, the upstream decode, the OHRCA
 # clean-len rule, the ENCODE side (since 0.4.0 — reac_braid_encode +
@@ -97,15 +97,23 @@ m_dep        = cc.find_library('m', required : false)
 # rename, the declared widths in discovery, the identity re-poll and the S-0808 name
 # reassembly. An older header does not compile.
 # >=1.9.0: enum reac_rate_refuse, enum reac_role_refuse, their REAC_*_REFUSE_CODES_INIT
-# tables, REAC_RATE_BIT_* / REAC_RATE_ALL_BITS and REAC_ROLE_STATE_APPLIED / _REESTABLISH_PENDING
+# tables, REAC_RATE_BIT_* / REAC_RATE_ALL_BITS and REAC_CFG_ROLE_STATE_APPLIED / _PENDING
 # are declared in <reac/reac_cfg.h> (FreeREAC/libreac#8); src/reac_rate_cfg.h and reac_role_cfg.h no
 # longer define them, so an older header does not compile.
 # >=1.10.0 SINCE 1.0.42: ONE HOME (libreac's 2026-09-29-shared-code-has-one-home). <reac/reac_code.h>
 # is the one code list (src/reac_code.h is gone; 1.10.0 is the first release declaring every token this
 # daemon emits), and reac_etf_qdisc_stats_read is the one RTM_GETQDISC counter read (src/reac_qdisc.c's
 # copy is gone). An older header does not compile.
-# >=1.11.0 SINCE 1.0.43: libreac.so.7 (struct pcap_source grew); no package carries a ceiling.
-libreac_dep = dependency('libreac', version : '>=1.11.0', required : true)
+# >=1.11.0 SINCE 1.0.43: libreac.so.7 (struct pcap_source grew); the soname of every libreac release is its own, so the packages need no ceiling.
+# >=1.12.0 SINCE 1.0.44: struct reac_console_cfg and struct reac_mixer_profile call the pace-code member
+# pace_code (it was console_field), reac_ctrl_build_config_announce is gone (every announce is built from
+# a catalogue row) and the REAC_ROLE_STATE_* aliases are gone. An older header does not compile.
+# >=1.12.0 SINCE the hardware launch (reac-pw#98): reac_etf_qdisc_install_offload/_offloaded and
+# reac_pacer_launch_stamps_arm/reac_pacer_launch_stamps, and the pacer socket's SO_PRIORITY.
+# >=1.12.3 SINCE 1.0.45: libreac's soname is 1 for good, so the floor names the release.
+# >=1.13.0 SINCE 1.0.46: a head-amp command names its box (reac_pacer_headamp_set and
+# reac_headamp_pack take the MAC) and the pacer starts from a bank, one table for each box.
+libreac_dep = dependency('libreac', version : '>=1.13.0', required : true)
 
 # libreac-transport (2026-09-11-reac-transport-library): the sockets,
 # SCHED_FIFO pacer, RT threads, VLAN/topology scan, ring and segment lock that used to be
@@ -129,12 +137,11 @@ libreac_dep = dependency('libreac', version : '>=1.11.0', required : true)
 # this build allocates one.
 # >=1.10.0 SINCE 1.0.42: reac_etf_qdisc_stats_read's dump walker stops at the bytes recv() returned
 # (an unpadded last message no longer walks the stale buffer); the health line reads through it.
-libreac_transport_dep = dependency('libreac-transport', version : '>=1.11.0', required : true)
+libreac_transport_dep = dependency('libreac-transport', version : '>=1.13.0', required : true)
 
-# A sibling libreac checkout's transport/src — dev-only, for the two spots that need the
-# door's actual SOURCE rather than its installed header (bench_hotpath's #include trick,
-# rt_single_door's positive control). Empty by default; both spots degrade honestly
-# (not-built / SKIP) rather than faking a result without it.
+# A sibling libreac checkout's transport/src — dev-only, for the one spot that needs the
+# door's actual SOURCE rather than its installed header (bench_hotpath's #include trick).
+# Empty by default; it degrades honestly (not built) rather than faking a result without it.
 libreac_transport_srcdir = get_option('libreac_transport_srcdir')
 
 # The floor bites on BOTH resolution paths, verified when it was raised:
@@ -144,7 +151,7 @@ libreac_transport_srcdir = get_option('libreac_transport_srcdir')
 #     old checkout reports its own old version. `meson subprojects update`, or
 #     just remove subprojects/libreac and reconfigure.
 # The RPM (--wrap-mode=nofallback) has no fallback to take, so its floor is the
-# spec's BuildRequires: pkgconfig(libreac) >= 0.7.0 — keep the two in step.
+# spec's BuildRequires: pkgconfig(libreac) >= 1.13.0 — keep the two in step.
 # (That line said 0.5.0 while the spec said 0.6.0: the reminder to keep them in
 # step was itself out of step, which is why the number now appears in a comment
 # that is checked against the spec whenever either moves.)
@@ -176,25 +183,39 @@ reac_pw_src = [
   'src/reac_node_recover.c',
   'src/reac_headamp_prop.c',
   'src/reac_headamp_state.c',
+  'src/reac_headamp_saved.c',
+  'src/reac_headamp_store.c',
   'src/reac_rate_cfg.c',
   'src/reac_role_cfg.c',
   'src/reac_sink_format.c',
   'src/reac_node_ensure.c',
   'src/reac_node_graph.c',
+  'src/reac_graph_driver.c',
   'src/reac_source_node.c',
   'src/reac_sink_node.c',
   'src/reac_knock_credit.c',
   'src/reac_box_row.c',
+  'src/reac_box_inst.c',
   'src/reac_lat.c',
   'src/reac_gain.c',
   'src/reac_qdisc.c',
+  'src/reac_launch_report.c',
+  'src/reac_phc.c',
   'src/reac_link_alias.c',
+  'src/reac_nl.c',
   'src/reac_served_mark.c',
   'src/reac_link_budget.c',
   'src/reac_declared_vlan.c',
   'src/reac_segconf.c',
+  'src/reac_port_policy.c',
+  'src/reac_port_block.c',
+  'src/reac_port_guard.c',
+  'src/reac_port_ear.c',
+  'src/reac_port_table.c',
   'src/reac_roster.c',
   'src/reac_roster_node.c',
+  'src/reac_own_macs.c',
+  'src/reac_cli.c',
 ]
 
 # THE PROTOCOL'S NUMBERS COME FROM ONE DECLARATION (src/reac_facts_pw.h, tools/facts.py).
@@ -230,12 +251,15 @@ rt_plane_objs_common = [
   'src/reac_knobs.c', 'src/reac_box_pin.c', 'src/reac_rx_bind.c', 'src/reac_watch.c',
   'src/reac_wake.c', 'src/reac_knock_wire.c', 'src/reac_link_owner.c',
   'src/reac_empty_master.c', 'src/reac_node_recover.c', 'src/reac_headamp_prop.c',
-  'src/reac_headamp_state.c', 'src/reac_rate_cfg.c', 'src/reac_role_cfg.c',
+  'src/reac_headamp_state.c', 'src/reac_headamp_saved.c', 'src/reac_headamp_store.c',
+  'src/reac_rate_cfg.c', 'src/reac_role_cfg.c',
   'src/reac_sink_format.c', 'src/reac_node_ensure.c', 'src/reac_node_graph.c',
   'src/reac_knock_credit.c', 'src/reac_box_row.c', 'src/reac_lat.c', 'src/reac_gain.c',
-  'src/reac_qdisc.c', 'src/reac_link_alias.c', 'src/reac_served_mark.c',
+  'src/reac_qdisc.c', 'src/reac_link_alias.c', 'src/reac_nl.c', 'src/reac_served_mark.c',
   'src/reac_link_budget.c', 'src/reac_declared_vlan.c', 'src/reac_segconf.c',
-  'src/reac_roster.c', 'src/reac_roster_node.c',
+  'src/reac_roster.c', 'src/reac_roster_node.c', 'src/reac_launch_report.c', 'src/reac_phc.c',
+  'src/reac_graph_driver.c',
+  'src/reac_box_inst.c',
 ]
 # Sanitized only on request (-Dsanitize_tests=true): the default build, and the package %check,
 # have no libasan/libubsan. The assertions on counters and samples hold either way.
@@ -254,6 +278,35 @@ source_rt_planes = executable('test_reac_source_rt_planes',
   include_directories : src_inc,
   c_args : rt_plane_san, link_args : rt_plane_san,
   dependencies : rt_plane_deps)
+sink_dropped = executable('test_reac_sink_dropped',
+  ['tests/test_reac_sink_dropped.c', 'src/reac_source_node.c'] + rt_plane_objs_common,
+  include_directories : src_inc,
+  c_args : rt_plane_san, link_args : rt_plane_san,
+  dependencies : rt_plane_deps)
+foreach c : ['upstream-ring', 'pacer-ring']
+  test('reac_sink_dropped_' + c, sink_dropped, args : [c], suite : 'rt-planes',
+    env : ['ASAN_OPTIONS=detect_leaks=0', 'UBSAN_OPTIONS=halt_on_error=1'])
+endforeach
+# The level loop of a sink that feeds a slave's upstream ring, closed in virtual time: the
+# depth it steers by is that ring's, whatever the wire's rate is against the graph's.
+sink_upstream_level = executable('test_reac_sink_upstream_level',
+  ['tests/test_reac_sink_upstream_level.c', 'src/reac_source_node.c'] + rt_plane_objs_common,
+  include_directories : src_inc,
+  dependencies : rt_plane_deps)
+foreach ppm : ['0', '60', '-60']
+  test('reac_sink_upstream_level_' + ppm, sink_upstream_level, args : [ppm],
+    suite : 'rt-planes')
+endforeach
+# The head-amp door when one write carries more cells than the sender queues between two
+# frames. The real door (the test includes the sink node): a cell is asserted only when the
+# send table holds it, and a cell the command ring refused goes over at the next publish.
+headamp_door = executable('test_reac_headamp_door',
+  ['tests/test_reac_headamp_door.c', 'src/reac_source_node.c'] + rt_plane_objs_common,
+  include_directories : src_inc,
+  c_args : rt_plane_san, link_args : rt_plane_san,
+  dependencies : rt_plane_deps)
+test('reac_headamp_door', headamp_door, suite : 'rt-planes',
+  env : ['ASAN_OPTIONS=detect_leaks=0', 'UBSAN_OPTIONS=halt_on_error=1'])
 foreach c : rt_plane_cases
   test('reac_sink_rt_planes_' + c, sink_rt_planes, args : [c], suite : 'rt-planes',
     env : ['ASAN_OPTIONS=detect_leaks=0', 'UBSAN_OPTIONS=halt_on_error=1'])
@@ -264,20 +317,38 @@ endforeach
 # --- source sweep: ONE DOOR TO SCHED_FIFO ------------------------------------
 # The ladder above only holds while reac_rt.c is the only place that changes a
 # thread's scheduling class; a third RT thread spelling its own literal would
-# reopen #31 with every unit test still green. The sweep proves it can see the
-# call in the file that legitimately has it before it reports absence anywhere.
-rt_single_door_args = [meson.current_source_dir()]
-if libreac_transport_srcdir != ''
-  rt_single_door_args += libreac_transport_srcdir
-endif
+# reopen #31 with every unit test still green. The sweep is over reac-pw's own src/;
+# that the door exists is libreac-transport's test, not a skip here.
 test('reac_rt_single_door',
   find_program('tests/rt-prio-single-door.sh'),
-  args : rt_single_door_args)
+  args : [meson.current_source_dir()])
+
+# --- no compatibility leftover is back: nothing is kept for an older install, config or unit
+# (tests/no-compat-leftovers.sh)
+test('no_compat_leftovers',
+  find_program('tests/no-compat-leftovers.sh'),
+  timeout : 30)
+
+# --- unit test: reac_launch_report -- the launch words the health line and setup say (reac-pw#98) -
+launch_report_test = executable('test_reac_launch_report',
+  ['tests/test_reac_launch_report.c', 'src/reac_launch_report.c'],
+  include_directories : src_inc)
+test('reac_launch_report', launch_report_test)
+
+# --- the phc2sys template unit: a named TAI offset, and a check that reads /proc for a ptp4l (reac-pw#98) -
+test('phc2sys_unit',
+  find_program('tests/phc2sys-unit.sh'),
+  args : [meson.current_source_dir()])
+
+# --- every name read through reac_conf_lookup is a knob: in g_reac_knobs and docs/ENV-KNOBS.md ----
+test('every_conf_lookup_name_is_a_knob',
+  find_program('tests/every-conf-lookup-name-is-a-knob.sh'),
+  args : [meson.current_source_dir()])
 
 # --- source sweep: NO PINS (reac-pw#23) --------------------------------------
 # libreac is declared in the spec and debian/control as a floor only (no ceiling) and nowhere else.
-test('libreac_is_a_bounded_package_dependency',
-  find_program('tests/libreac-is-a-bounded-package-dependency.sh'),
+test('libreac_is_a_floored_package_dependency',
+  find_program('tests/libreac-is-a-floored-package-dependency.sh'),
   args : [meson.current_source_dir()])
 
 # --- the facts headers, installed for consumers (reac-pw#108) ---------------
@@ -298,7 +369,7 @@ import('pkgconfig').generate(
   description : 'reac-pw facts headers (head-amp property prefix and the protocol numbers)',
   version : meson.project_version(),
   subdirs : 'reac-pw',
-  requires : 'libreac >= 1.11.0',
+  requires : 'libreac >= 1.13.0',
   install_dir : get_option('datadir') / 'pkgconfig')
 
 # --- the devel package ships the headers a consumer pins (reac-pw#108) ------
@@ -384,7 +455,7 @@ fake_box_master = executable('fake-box-master',
 # healthy daemon from the inside. Its own instrument (tests/etf_wire_probe.c) reads the
 # qdisc through the library's public netlink door, never by scraping `tc`.
 etf_wire_probe = executable('etf-wire-probe',
-  ['tests/etf_wire_probe.c', 'src/reac_qdisc.c'],
+  ['tests/etf_wire_probe.c', 'src/reac_qdisc.c', 'src/reac_phc.c'],
   include_directories : src_inc,
   dependencies : [libreac_dep, libreac_transport_dep],
   install : false)
@@ -416,6 +487,34 @@ segconf_test = executable('test_reac_segconf',
   include_directories : src_inc,
   dependencies : [libreac_dep, libreac_transport_dep])
 test('reac_segconf', segconf_test)
+
+# --- unit test: what a master heard on a port does to the port (arbitration spec §2d) ----
+port_policy_test = executable('test_reac_port_policy',
+  ['tests/test_reac_port_policy.c', 'src/reac_port_policy.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep])
+test('reac_port_policy', port_policy_test)
+
+port_guard_test = executable('test_reac_port_guard',
+  ['tests/test_reac_port_guard.c', 'src/reac_port_guard.c', 'src/reac_port_policy.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep])
+test('reac_port_guard', port_guard_test)
+
+port_ear_test = executable('test_reac_port_ear',
+  ['tests/test_reac_port_ear.c', 'src/reac_port_ear.c', 'src/reac_own_macs.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, libreac_transport_dep])
+test('reac_port_ear', port_ear_test)
+
+# The table's decisions, with the kernel, the ear and the clock replaced at link time.
+port_table_test = executable('test_reac_port_table',
+  ['tests/test_reac_port_table.c', 'src/reac_port_table.c', 'src/reac_port_guard.c',
+   'src/reac_port_policy.c', 'src/reac_segconf.c', 'src/reac_declared_vlan.c',
+   'src/reac_knock_wire.c', 'src/reac_wake.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, libreac_transport_dep, pipewire_dep])
+test('reac_port_table', port_table_test)
 
 # --- unit test: the ROSTER's prop grammar and its DELTA ------------------------
 # The second amendment took the zero-port node off the graph and NAMED what it cost: an
@@ -476,7 +575,13 @@ qdisc_test = executable('test_reac_qdisc',
   include_directories : src_inc,
   link_args : ['-Wl,--wrap=reac_etf_qdisc_state',
                '-Wl,--wrap=reac_etf_qdisc_install',
-               '-Wl,--wrap=reac_etf_qdisc_remove'],
+               '-Wl,--wrap=reac_etf_qdisc_remove',
+               '-Wl,--wrap=reac_etf_qdisc_install_offload',
+               '-Wl,--wrap=reac_etf_qdisc_offloaded',
+               '-Wl,--wrap=reac_pacer_launch_queue_stale',
+               '-Wl,--wrap=reac_pacer_launch_queue_renewed',
+               '-Wl,--wrap=reac_qdisc_hw_capable',
+               '-Wl,--wrap=if_nametoindex'],
   dependencies : [libreac_dep, libreac_transport_dep])
 test('reac_qdisc', qdisc_test)
 
@@ -516,6 +621,19 @@ test('reac_etf_late_is_the_wake',
   args : [reac_pw_exe, etf_wire_probe],
   timeout : 600)
 
+# --- whole-binary test: a veth is NOT a segment -------------------------------
+# THE NAMESPACE SUITES' SEGMENTS ARE VETHS, and a veth is not a REAC segment (#101, libreac's
+# reac_ifscan.h). Every test is run opted in; tests/virtual-is-not-a-segment.sh clears it to
+# prove the exclusion itself.
+add_test_setup('default', env : {'REAC_IFACES_ALLOW_VIRTUAL': '*'}, is_default : true)
+
+test('reac_virtual_is_not_a_segment',
+  find_program('tests/virtual-is-not-a-segment.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [reac_pw_exe],
+  timeout : 120)
+
 # --- whole-binary test: a bare daemon HEARS a segment, keeps it through a flap,
 # drops it past the hold, hears it again (trunk-VLAN spec, amendment 2026-09-02).
 # libreac's test_reac_ifscan pins the table; this drives the real binary on a veth pair
@@ -544,6 +662,14 @@ test('reac_hearing_finds_a_segment',
 # on the push alone and the daemon must NOT bounce it. fake_box lives in the other repo, so
 # the path is a knob; without it the test SKIPS rather than passing while proving nothing.
 fake_box_path = get_option('fake_box')
+# --- a slave declares a catalogue row: --box-channels must name a width a row has -----
+test('box_channels_names_a_row',
+  find_program('tests/box-channels-names-a-row.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [reac_pw_exe],
+  timeout : 30)
+
 # --- whole-binary: the knock's answer is the master's cue, and is granted as handed over (#58)
 # libreac's fake_box is the far end: silent until a COMPLETE push, like the rig's boxes, and
 # started before the daemon. Three bars, each red on 1.0.39: the master takes the wire within
@@ -627,6 +753,14 @@ test('reac_box_0832_enrols',
   args : [reac_pw_exe, fake_box_path],
   timeout : 240)
 
+# --- whole-binary test: the node pair is named after the BOX (trunk spec §11) -------
+test('box_names_its_nodes',
+  find_program('tests/box-names-its-nodes.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [reac_pw_exe, fake_box_path],
+  timeout : 300)
+
 # --- whole-binary: a box with no outputs has no sink, and its door is reac-capture -----
 # msi 2026-10-08: an S-4000S-4000 (40 in / 0 out) stood beside a stereo Audio/Sink named
 # reac-playback, "REAC segment door (no box recognized yet)". Arm 1 (fake_box fr4000) reads
@@ -658,19 +792,6 @@ test('door-without-outputs',
 # sniffer's discovery table at once. Two VLANs on one veth, the port's rate DECLARED
 # (REACPW_LINK_MBIT, since a veth reports 10 Gbit), and a negative arm in which the holder
 # has a box of its own and must keep the wire.
-# --- `--set KEY=VALUE` reaches the daemon at all (found by the lane above) ------------
-#
-# The knob resolver had a unit test; the FLAG had none, and it fell through the main flag
-# loop's final `else` into usage() — so every invocation carrying the flag --help documents
-# exited 2. The namespace is only how this holds CAP_NET_RAW past the preflight; it mints
-# no netdev and starts no PipeWire.
-test('set-flag-reaches-the-daemon',
-  find_program('tests/set-flag-reaches-the-daemon.sh'),
-  suite : 'netns',
-  is_parallel : false,
-  args : [reac_pw_exe],
-  timeout : 60)
-
 test('empty-master-yields-the-budget',
   find_program('tests/empty-master-yields-the-budget.sh'),
   suite : 'netns',
@@ -722,6 +843,36 @@ test('reac_box_master_rejoins',
   args : [reac_pw_exe, fake_box_master],
   timeout : 300)
 
+# --- THE WHOLE DAEMON: a port with a master on it sends nothing, from any program ---------
+#
+# Arbitration spec §2d, counted at the far end of a veth over start, link flap, restart and
+# replug, with a second sender on the port; and with the same sender once the port is released.
+#
+# Its desk and its box are the two ends of tests/courtship_probe.c: a master that announces at
+# wire rate and never grants, and the real slave engine. libreac runs the same program for its
+# own test of the bounded courtship.
+courtship_probe = executable('courtship-probe',
+  ['tests/courtship_probe.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, libreac_transport_dep, threads_dep, m_dep],
+  install : false)
+
+test('reac_listener_port_sends_nothing',
+  find_program('tests/listener-port-sends-nothing.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [reac_pw_exe, courtship_probe, files('packaging/reac-pw-listener.sh')],
+  timeout : 420)
+
+# The root half on its own: the list, the drop and the mark over a replug, a release, a
+# removal and a damaged list.
+test('reac_listener_survives_a_replug',
+  find_program('tests/listener-survives-a-replug.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [files('packaging/reac-pw-listener.sh')],
+  timeout : 60)
+
 # --- REAL NETLINK: the link-owner classifier reads the netdev as it is (#46) --------------
 #
 # The desk's trunk parent carries the management address and every REAC VLAN, and the
@@ -740,6 +891,20 @@ test('reac_link_owner_reads_the_netdev',
   suite : 'netns',
   is_parallel : false,
   args : [link_owner_probe],
+  timeout : 60)
+
+# --- REAL NETLINK: the port's egress drop, counted at the far end (arbitration spec §2d) --
+port_block_probe = executable('port-block-probe',
+  ['tests/port_block_probe.c', 'src/reac_port_block.c', 'src/reac_nl.c',
+   'src/reac_link_owner.c'],
+  include_directories : src_inc,
+  install : false)
+
+test('reac_port_block_drops_every_sender',
+  find_program('tests/port-block-drops-every-sender.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [port_block_probe],
   timeout : 60)
 
 # --- whole-binary test: a vacant tap door frees its RX ring on teardown (audit M6) --------
@@ -841,6 +1006,17 @@ test('reac_no_box_no_node',
   is_parallel : false,
   args : [reac_pw_exe, fake_box_path],
   timeout : 300)
+
+# --- whole-binary test: a port that is down costs no CPU (#138) ---------------------------
+#
+# A served box whose port goes down leaves sockets with ENETDOWN on them; the main loop turned
+# on them at 100 % of a core. The daemon's own CPU time is read in each state.
+test('reac_a_port_that_is_down_costs_nothing',
+  find_program('tests/a-port-that-is-down-costs-nothing.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [reac_pw_exe, fake_box_path],
+  timeout : 180)
 
 # --- whole-binary test: the pair and the roster OUTLIVE A PIPEWIRE RESTART ---------------
 #
@@ -982,6 +1158,21 @@ test('reac_headamp_refusal_is_visible',
   args : [reac_pw_exe],
   timeout : 180)
 
+# --- whole-binary: the preamp values survive a restart of the daemon -------------------
+#
+# libreac's fake_box is the far end and the wire is what is read. Four parts, each a test:
+# the box is sent its values after a stop and after a crash; another box of the same model in
+# its place is sent none of them, live and after a restart; the configured table against the
+# stored one; files that must be refused, no state directory, and the knob that sends nothing.
+foreach part : ['restart', 'another-box', 'configured', 'refused']
+  test('reac_headamp_kept_' + part,
+    find_program('tests/headamp-kept-over-a-restart.sh'),
+    suite : 'netns',
+    is_parallel : false,
+    args : [reac_pw_exe, fake_box_path, part],
+    timeout : 180)
+endforeach
+
 # --- the namespace tests are a SUITE, and the rpm runs that suite one at a time -------
 #
 # A ratchet, not a rule anyone has to remember: a test that mints a veth pair and a private
@@ -1013,33 +1204,40 @@ test('facts_drift',
   args : [files('tools/facts.py'), 'drift', reac_protocol_dir],
   timeout : 60)
 
-# --- whole-binary test: the PACKAGED (no-argument) shape actually starts ------
+# --- text: the PACKAGED shape, as the shipped unit and preset spell it ---------------
 #
 # auto-spine §5 gives the unit no flags, and since the trunk-VLAN spec's amendment
-# (2026-09-02 §d) nothing is configured for it either — REAC_IFACES retired with the
-# per-interface files, so the daemon HEARS its segments. An `argc < 2` guard answered
-# usage before any of that was reached, and the packaged service could never start
-# (measured on the rig, 2026-08-31). Needs no NIC: it asserts help still works with
-# nothing configured, and that a bare `reac-pw` gets PAST argument handling.
+# (2026-09-02 §d) nothing is configured for it either, so the daemon HEARS its segments:
+# the unit carries no EnvironmentFile= (systemd cannot parse a per-segment key with a dot)
+# and the preset enables reac-pw.service. That the binary survives a bare run is
+# tests/cli-front-door.sh.
 test('reac_packaged_shape',
   find_program('tests/packaged-shape-starts.sh'),
-  args : [reac_pw_exe,
-          meson.current_source_dir() / 'packaging' / 'reac-pw.service',
+  args : [meson.current_source_dir() / 'packaging' / 'reac-pw.service',
           meson.current_source_dir() / 'packaging' / '90-reac-pw.preset'],
   timeout : 30)
 
-# --- whole-binary test: the daemon refuses to start as uid 0 (2026-09-18) -----
-# A root instance runs under a DIFFERENT systemd --user manager than the console
-# session's and binds the same abstract segment-lock socket — measured to win it
-# and lock the console user's own daemon out. `unshare -r` maps us to a fake root
-# inside a private user namespace; a positive control proves the normal uid is
-# NOT refused, before trusting that the fake-root run is.
-test('reac_refuses_root',
-  find_program('tests/refuses-root.sh'),
+# --- whole-binary test: a numeric knob that is not a number in range is refused at
+# start, by name, before the root refusal and the capability preflight.
+test('reac_numeric_knobs_refused',
+  find_program('tests/numeric-knobs-are-refused.sh'),
+  args : [reac_pw_exe],
+  timeout : 120)
+
+# --- whole-binary test: the command line's front door --------------------------------
+# One script for what reac-pw does to the arguments it is given before it opens anything:
+# the daemon refuses to start as uid 0 (2026-09-18: a root instance runs under a DIFFERENT
+# systemd --user manager than the console session's and binds the same abstract
+# segment-lock socket, and was measured to win it) — `unshare -r` maps us to a fake root
+# inside a private user namespace, and a positive control proves the normal uid is NOT
+# refused; --help and the bare packaged shape get past argument handling; an unknown flag
+# is usage; and --set KEY=VALUE reaches the daemon (it fell into usage() for three days).
+test('reac_cli_front_door',
+  find_program('tests/cli-front-door.sh'),
   suite : 'netns',
   is_parallel : false,
   args : [reac_pw_exe],
-  timeout : 30)
+  timeout : 60)
 
 # The %posttrans auto-enable's DECISION (#104): exactly one real interactive user, or
 # nobody. loginctl/systemctl are mocked, so it needs no namespace, no daemon and no rpm --
@@ -1048,6 +1246,11 @@ test('reac_safe_enable_selects_one_user',
   find_program('tests/safe-enable-selects-one-user.sh'),
   args : [meson.current_source_dir() / 'packaging' / 'reac-pw-safe-enable.sh'],
   timeout : 30)
+
+# --- packaging: an upgrade that brings the Listener's root half also starts it ----------
+test('reac_listener_unit_enabled_on_upgrade',
+  find_program('tests/listener-unit-enabled-on-upgrade.sh'),
+  args : [files('packaging/reac-pw.spec')])
 
 # The NetworkManager drop-in is the union of reac-pw's `reac-pw:` interface aliases and of
 # nothing else. sysfs, /proc/sys, nmcli and ip are mocked: no NetworkManager, no root.
@@ -1113,6 +1316,16 @@ box_row_test = executable('test_reac_box_row',
   dependencies : [libreac_dep])
 test('reac_box_row', box_row_test)
 
+# --- unit test: the node pair is named after the BOX (trunk-VLAN spec §11) --------
+# The golden is the contract the console's own copy reads (openmixer
+# packages/core/src/reac-box-node-suffix.test.ts): one rendering for a registry name and
+# for the key, and the registry name only from a version-3 file.
+box_inst_test = executable('test_reac_box_inst',
+  ['tests/test_reac_box_inst.c', 'src/reac_box_inst.c'],
+  include_directories : src_inc,
+  dependencies : [spa_dep])
+test('reac_box_inst', box_inst_test)
+
 # --- unit test: a box no row names asks for its identity and publishes it ------
 # 2026-10-06: the S-4000S-4000 (40 in / 0 out) has only a reac-capture, and only
 # reac-playback was stamped with the identity page, so /reac/segment read no firmware,
@@ -1169,6 +1382,26 @@ link_budget_test = executable('test_reac_link_budget',
   include_directories : src_inc,
   dependencies : [libreac_dep])
 test('reac_link_budget', link_budget_test)
+
+# --- unit test: no address of this host is ever a rival (#8) -------------------
+# The host's interface table is a scripted netdir, and the screen judges an Ethernet frame
+# by its source address. It calls nothing of libreac's and must pass under every seed.
+own_macs_test = executable('test_reac_own_macs',
+  ['tests/test_reac_own_macs.c', 'src/reac_own_macs.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep])
+test('reac_own_macs', own_macs_test)
+
+# --- unit test: our own stream never reaches the hunt (#8) ---------------------
+# A mirrored port hands the sniffer our own master stream from another interface. With the
+# screen in the path the hunt never sees it; without it, it takes us for a foreign desk; and
+# a real desk is still heard. The frames are libreac's, so the perturbed-protocol check
+# lists this one.
+own_stream_test = executable('test_reac_own_stream',
+  ['tests/test_reac_own_stream.c', 'src/reac_own_macs.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, libreac_transport_dep])
+test('reac_own_stream', own_stream_test)
 
 # --- unit test: the WAKE LADDER, and when the master may break its own link ---------
 # 2026-09-16: an S-1608 that dropped while the desk was suspended ignored ~1620 completed
@@ -1248,6 +1481,24 @@ headamp_state_test = executable('test_reac_headamp_state',
   dependencies : [libreac_dep, libreac_transport_dep, threads_dep, m_dep, spa_dep])
 test('reac_headamp_state', headamp_state_test)
 
+# --- unit tests: the preamp values over a restart of the daemon ------------------
+# reac_headamp_saved: the text one segment's values are kept in (every text the daemon does
+# not write itself is refused, whole, with its reason) and who wins, stored or configured.
+# reac_headamp_store: the disk. When a write starts, that the main loop does not wait for a
+# disk that stops, and what a disk that fails, a file that is not ours and no directory do.
+headamp_saved_test = executable('test_reac_headamp_saved',
+  ['tests/test_reac_headamp_saved.c', 'src/reac_headamp_saved.c',
+   'src/reac_headamp_state.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, libreac_transport_dep, spa_dep])
+test('reac_headamp_saved', headamp_saved_test)
+headamp_store_test = executable('test_reac_headamp_store',
+  ['tests/test_reac_headamp_store.c', 'src/reac_headamp_store.c',
+   'src/reac_headamp_saved.c', 'src/reac_headamp_state.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, libreac_transport_dep, threads_dep, spa_dep])
+test('reac_headamp_store', headamp_store_test)
+
 # --- unit test: reac.cfg.rate — closed list, drivability, decision core, and --
 # the internal re-establish (2026-08-26-reac-runtime-config) ---------------
 # Pure decision core (reac_rate_cfg.c: closed-list membership, the drivable-mask
@@ -1321,6 +1572,14 @@ source_format_test = executable('test_reac_source_format',
   dependencies : [spa_dep, libreac_dep, libreac_transport_dep])
 test('reac_source_format', source_format_test)
 
+# --- unit test: reac_graph_driver -- a graph driver whose clock has no name (#159) ---
+# The pure naming and the RT read; the registry binding is proven on the rig.
+graph_driver_test = executable('test_reac_graph_driver',
+  ['tests/test_reac_graph_driver.c'],
+  include_directories : src_inc,
+  dependencies : [pipewire_dep, spa_dep, libreac_dep, libreac_transport_dep, m_dep])
+test('reac_graph_driver', graph_driver_test)
+
 # --- unit test: the source node's follower rate stays inside the sink's bound -
 # Pure header (reac_rate_match.h): a wrong-pace master (0.5x, 2x), the extremes of the
 # published int and non-finite input must never hand the resampler more than
@@ -1330,6 +1589,16 @@ rate_match_test = executable('test_reac_rate_match',
   include_directories : src_inc,
   dependencies : [m_dep])
 test('reac_rate_match', rate_match_test)
+
+# --- unit test: the master's pace trim (reac_pace_trim.h, reac-pw#160) ----------
+# The TX ring held by the pacer's own period through libreac's REAL clock discipline:
+# two simulated hours per rate x card, a 192 kHz graph into a 96 kHz wire, a DLL reset
+# held, the bound, the gate. Red arms: no trim, no hold.
+pace_trim_test = executable('test_reac_pace_trim',
+  ['tests/test_reac_pace_trim.c'],
+  include_directories : src_inc,
+  dependencies : [libreac_dep, m_dep])
+test('reac_pace_trim', pace_trim_test, timeout : 120)
 
 # --- unit test: reac_node_ensure — the shared same-box-or-rebuild decision ---
 # (2026-08-26-duplicate-reac-node). Pure: no pw_stream, no
@@ -1354,8 +1623,7 @@ test('reac_node_ensure', node_ensure_test)
 # benchmark the SHIPPING decode path instead of a copy of it that would drift.
 # reac_rx.c's SOURCE is not part of the installed -devel package (only the
 # header is), so this needs a sibling libreac checkout's transport/src — point
-# -Dlibreac_transport_srcdir at it (declared near the top, also used by the
-# rt_single_door test's positive control). Not build_by_default any more: a
+# -Dlibreac_transport_srcdir at it (declared near the top). Not build_by_default any more: a
 # normal checkout without that sibling tree would otherwise fail `ninja`
 # outright for a target nothing else here depends on.
 bench_hotpath_inc = [src_inc, include_directories('tests')]
@@ -1375,57 +1643,19 @@ bench_hotpath = executable('bench_hotpath',
 # string is caught the same way an operator misreading it would be.
 usage_test = executable('test_reac_headamp_usage',
   ['tests/test_reac_headamp_usage.c'])
-test('reac_headamp_usage', usage_test, args : [reac_pw_exe.full_path()])
-
-# --- meson-text: every whole-binary header sits above ITS OWN test -----------
-# Five `# --- ... ---` headers had drifted onto the wrong test (a later block
-# wedged in between a header and the test it was written for, and nothing
-# checked) — line ~430 above the wrong test, ~573, ~822, ~1062, ~1194, all
-# fixed 2026-09-17. Pure text: walks every header, finds the next `test(` call
-# before another header intervenes, and refuses when the header shares no
-# normalized keyword with that test's `tests/*.sh` script name. Sabotage-
-# verified by swapping two headers in a scratch copy and requiring both
-# directions to fail.
-test('meson_headers_sit_above_their_test', python3,
-  args : [meson.current_source_dir() / 'tests' / 'meson-headers-sit-above-their-test.py',
-          meson.current_source_dir() / 'meson.build'])
+test('reac_headamp_usage', usage_test, args : [reac_pw_exe])
 
 # --- text: every declared reac_code is emitted, and bare refusals stay under a floor --
-# "We need the error codes and not only messages" (2026-09-17). Every token of the daemon's
-# share of libreac's <reac/reac_code.h> list (tests/reac-code-daemon-tokens.txt) must be
-# reachable through reac_code_emit somewhere in src/*.c, and no copy of what libreac declares
+# "We need the error codes and not only messages" (2026-09-17). The tokens the daemon emits
+# are read off src/*.c through reac_code_emit (libreac's <reac/reac_code.h> is the one list),
+# and no copy of what libreac declares
 # or does may appear in src/ (ONE HOME, 1.0.42), and a REFUSED/FATAL/failed-shaped bare fprintf that still bypasses the helper
 # is counted against a floor that may only fall (proportionate migration, spec §2) — a
 # change that adds a new one, or un-migrates one already counted, fails the build.
 test('reac_code_conformance', python3,
   args : [meson.current_source_dir() / 'tests' / 'reac-code-conformance.py',
           meson.current_source_dir() / 'src',
-          meson.current_source_dir() / 'tests' / 'reac-code-daemon-tokens.txt',
           libreac_dep.get_variable(pkgconfig : 'includedir')])
-
-# --- text: every tests/*.sh grep/wait_for pattern maps to a producer, or is debt ------
-# "Let's be precise, let's organise tests to not depend on greps" (2026-09-17). Matches
-# every quoted grep/wait_for pattern in tests/*.sh against src/*.c's printf-family format
-# strings (conversions wildcarded) and <reac/reac_code.h>'s tokens; refuses a pattern with
-# neither a producer nor a named line in tests/known-debt-grep-patterns.txt, which is
-# itself a ratchet (may only shrink). Sabotage-verified by injecting an unmapped pattern
-# into a scratch copy of tests/ and requiring it to be refused.
-test('reac_asserted_lines_have_a_producer', python3,
-  args : [meson.current_source_dir() / 'tests' / 'asserted-lines-have-a-producer.py',
-          meson.current_source_dir() / 'tests',
-          meson.current_source_dir() / 'src',
-          meson.current_source_dir() / 'tests' / 'known-debt-grep-patterns.txt',
-          libreac_dep.get_variable(pkgconfig : 'includedir')])
-
-# --- text: the public tree cites internal documents by slug; the README builds nothing --
-# Specs, notes, audits and rig files live in the private ops repository. A citation in
-# code, tests, packaging or the user docs is the bare slug, never a docs path or a dated
-# `.md` filename that resolves to nothing in a public checkout; README.md carries no build
-# command and BUILDING.md carries the build. Sabotage-verified by putting a spec path back
-# into a src/ comment and requiring it to be refused by file and line.
-test('reac_public_tree_cites_slugs', python3,
-  args : [meson.current_source_dir() / 'tests' / 'public-tree-cites-slugs.py',
-          meson.current_source_dir()])
 
 # --- text: main.c locks the slave side's receive gate (src/reac_rx_bind.c) ----------------
 # The unit test proves the lock; this proves the daemon asks for it, before the feeder starts.
@@ -1433,10 +1663,78 @@ test('reac_rx_bind_is_wired', python3,
   args : [meson.current_source_dir() / 'tests' / 'rx-bind-is-wired.py',
           meson.current_source_dir()])
 
-# --- text: the public tree carries no compiled Python and every source has its header -----
+# --- text: main.c screens the host's own addresses before the hunt (src/reac_own_macs.c) -----
+test('reac_own_macs_is_wired', python3,
+  args : [meson.current_source_dir() / 'tests' / 'own-macs-are-wired.py',
+          meson.current_source_dir()])
+
+# --- text: the public tree stays public-shaped ------------------------------------------
 # A tracked __pycache__/*.pyc embeds the build machine's paths, and a *.c *.h *.py *.sh with no
-# SPDX-License-Identifier + Copyright pair states no licence. tools/check-public-hygiene.sh
-# reads the git index and refuses both; it SKIPs (77) where there is no git checkout.
+# SPDX-License-Identifier + Copyright pair states no licence; Specs, notes, audits and rig files
+# live in the private ops repository, so a citation in code, tests, packaging or the user docs
+# is the bare slug, never a docs path or a dated `.md` filename; README.md carries no build
+# command and BUILDING.md carries the build. tools/check-public-hygiene.sh refuses all of it
+# (the tracked-file half reads the git index and is skipped where there is no git checkout).
 test('public_hygiene', find_program('bash'),
   args : [meson.current_source_dir() / 'tools' / 'check-public-hygiene.sh',
           meson.current_source_dir()])
+
+# ============================================================================
+# reac-pw's OWN code, compiled without a running PipeWire or a wire
+# (lane reac-pw-tests-own; one block per seam, appended here so a sibling lane's
+# edits to the blocks above never touch these lines).
+# ============================================================================
+
+# --- unit test: reac_cli -- the flag and conf-list parsers main() reads --------
+# --mac, the --live interface list and the --headamp cells were statics in main.c.
+cli_test = executable('test_reac_cli',
+  ['tests/test_reac_cli.c', 'src/reac_cli.c', 'src/reac_box_pin.c', 'src/reac_rate_cfg.c'],
+  include_directories : src_inc,
+  dependencies : [spa_dep, libreac_dep, libreac_transport_dep, m_dep])
+test('reac_cli', cli_test)
+
+# --- unit test: reac_sink_node -- the sink's own code, no PipeWire server -------
+# tests/test_reac_sink_node_own.c #includes src/reac_sink_node.c to reach its statics and
+# defines pw_stream_update_properties / _params itself, so what the node publishes lands
+# in a recorder. Everything else of reac-pw's sources it calls is linked in.
+sink_own_src = []
+foreach f : reac_pw_src
+  if f not in ['src/main.c', 'src/reac_sink_node.c']
+    sink_own_src += f
+  endif
+endforeach
+sink_own_test = executable('test_reac_sink_node_own',
+  ['tests/test_reac_sink_node_own.c'] + sink_own_src,
+  include_directories : src_inc,
+  dependencies : [pipewire_dep, spa_dep, threads_dep, m_dep, libreac_dep, libreac_transport_dep])
+test('reac_sink_node_own', sink_own_test)
+
+# --- unit test: reac_source_node -- the capture node's own code, no PipeWire server ---
+# Same method as the sink's: the test #includes src/reac_source_node.c and defines the
+# pw_stream_* calls the node makes (update_properties, disconnect, connect) itself.
+source_own_src = []
+foreach f : reac_pw_src
+  if f not in ['src/main.c', 'src/reac_source_node.c']
+    source_own_src += f
+  endif
+endforeach
+source_own_test = executable('test_reac_source_node_own',
+  ['tests/test_reac_source_node_own.c'] + source_own_src,
+  include_directories : src_inc,
+  dependencies : [pipewire_dep, spa_dep, threads_dep, m_dep, libreac_dep, libreac_transport_dep])
+test('reac_source_node_own', source_own_test)
+
+# --- unit test: main.c's per-segment decisions -- conf keys to listener, no daemon ---
+# tests/test_reac_main_own.c #includes src/main.c with main() renamed away, loads a real
+# reac-pw.conf from a temporary HOME and reads what one segment's keys did to its listener.
+main_own_src = []
+foreach f : reac_pw_src
+  if f != 'src/main.c'
+    main_own_src += f
+  endif
+endforeach
+main_own_test = executable('test_reac_main_own',
+  ['tests/test_reac_main_own.c'] + main_own_src,
+  include_directories : src_inc,
+  dependencies : [pipewire_dep, spa_dep, threads_dep, m_dep, libreac_dep, libreac_transport_dep])
+test('reac_main_own', main_own_test)

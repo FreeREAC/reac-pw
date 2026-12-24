@@ -30,12 +30,17 @@
  *    (-Wl,--wrap in meson.build): the policy under test is the real reac_qdisc.c,
  *    the kernel is a script. The wrap changes nothing about what the daemon links.
  *
+ * 5. THE SYSTEM CLOCK WAS SET BACK: the queue this daemon installed is replaced, once for
+ *    each hold the pacer reports, and the pacer is told only after the kernel took it. A
+ *    queue this daemon did not install, and the hardware form, are left alone.
+ *
  * No socket beyond one netlink dump of the host's own qdisc table, which is a read
  * and changes nothing; the arm/disarm cases touch no device at all. Safe beside a
  * live rig. */
 #include "reac_qdisc.h"
 
 #include <reac/transport/reac_etf_qdisc.h>
+#include <reac/transport/reac_pacer.h>
 
 #include <errno.h>
 #include <stdio.h>
@@ -48,6 +53,7 @@
 static enum reac_etf_qdisc_state fake_state = REAC_ETF_QDISC_NONE;
 static int fake_install_rc, fake_remove_rc;
 static int installs, removes;
+static int fake_offloaded;   /* the offload flag the kernel reports now (section 4) */
 
 enum reac_etf_qdisc_state __wrap_reac_etf_qdisc_state(int ifindex, char *kind, size_t cap)
 {
@@ -70,9 +76,71 @@ int __wrap_reac_etf_qdisc_remove(int ifindex)
 {
 	(void)ifindex;
 	removes++;
-	if (fake_remove_rc == 0)
+	if (fake_remove_rc == 0) {
 		fake_state = REAC_ETF_QDISC_NONE;
+		fake_offloaded = 0;
+	}
 	return fake_remove_rc;
+}
+
+/* The hardware form's doors (reac-pw#98): capability, the offload install, and the
+ * kernel's own report of the offload flag. Scripted the same way. */
+static int fake_capable;               /* reac_qdisc_hw_capable's verdict */
+static int fake_offload_rc;            /* what the offload install answers */
+static int fake_offload_takes = 1;     /* an ACKed offload the kernel then reports on */
+static int offloads;
+
+int __wrap_reac_qdisc_hw_capable(const char *ifname, long long *off, char *why, size_t cap)
+{
+	(void)ifname;
+	if (off)
+		*off = fake_capable ? -12 : 0;
+	snprintf(why, cap, fake_capable ? "/dev/ptp9, -12 ns off CLOCK_TAI"
+	                                : "no PTP hardware clock on this NIC");
+	return fake_capable;
+}
+
+int __wrap_reac_etf_qdisc_install_offload(int ifindex, uint32_t delta_ns)
+{
+	(void)ifindex; (void)delta_ns;
+	offloads++;
+	if (fake_offload_rc == 0) {
+		fake_state = REAC_ETF_QDISC_PRESENT;
+		fake_offloaded = fake_offload_takes;
+	}
+	return fake_offload_rc;
+}
+
+int __wrap_reac_etf_qdisc_offloaded(int ifindex)
+{
+	(void)ifindex;
+	return fake_offloaded;
+}
+
+/* The pacer's two calls about a stale launch queue (section 5): the hold it reports, and
+ * the renewals it was told of. */
+static uint32_t fake_hold, told_hold;
+static int tellings;
+
+uint32_t __wrap_reac_pacer_launch_queue_stale(const struct reac_pacer *p)
+{
+	(void)p;
+	return fake_hold;
+}
+
+void __wrap_reac_pacer_launch_queue_renewed(struct reac_pacer *p, uint32_t hold)
+{
+	(void)p;
+	told_hold = hold;
+	tellings++;
+}
+
+/* if_nametoindex, scripted: 0 = the real one (lo), N > 0 = every name is interface N. */
+static unsigned fake_ifindex;
+unsigned __real_if_nametoindex(const char *name);
+unsigned __wrap_if_nametoindex(const char *name)
+{
+	return fake_ifindex ? fake_ifindex : __real_if_nametoindex(name);
 }
 
 /* ---- stderr, captured: the LINE is part of the contract -------------------- */
@@ -278,6 +346,200 @@ int main(void)
 	reac_qdisc_release(&q);
 	said = capture_end();
 	CHECK(removes == 2 && q.installed == 0, "and the exit takes it back");
+	free(said);
+
+	/* ---- 4. the hardware launch (reac-pw#98) ------------------------------------
+	 * A capable device takes the hardware form and NOT the software one; the form is
+	 * held across a segment drop and adopted by the next serve without a reinstall,
+	 * because on igc every add or remove resets the adapter and bounces the link
+	 * (measured on an i226 bench 2026-11-15: a 2 s link renegotiation per change, and released
+	 * with the segment it looped: install, bounce, box lost, release, bounce, knock,
+	 * install). The exit takes it away once. */
+	memset(&q, 0, sizeof q);
+	fake_state = REAC_ETF_QDISC_NONE; fake_install_rc = 0; fake_remove_rc = 0;
+	installs = removes = offloads = 0; fake_capable = 1; fake_offload_rc = 0;
+	fake_offload_takes = 1; fake_offloaded = 0;
+	capture_begin();
+	rc = reac_qdisc_arm(&q, "lo", 1);
+	said = capture_end();
+	CHECK(rc == 0 && offloads == 1 && installs == 0 && q.installed == 1 && q.offload == 1,
+	      "a capable device takes the hardware form only (rc %d offloads %d installs %d "
+	      "installed %d offload %d)", rc, offloads, installs, q.installed, q.offload);
+	CHECK(strstr(said, "HARDWARE LAUNCH on lo") != NULL, "and says so: %s", said);
+	CHECK(!strcmp(reac_qdisc_launch(q.ifindex), "hardware"),
+	      "the launch reads hardware from the kernel, got %s", reac_qdisc_launch(q.ifindex));
+	free(said);
+
+	capture_begin();
+	reac_qdisc_release(&q);
+	said = capture_end();
+	CHECK(removes == 0 && fake_offloaded == 1,
+	      "a segment drop HOLDS the hardware form (removes %d): removing it resets the NIC",
+	      removes);
+	free(said);
+
+	capture_begin();
+	rc = reac_qdisc_arm(&q, "lo", 1);
+	said = capture_end();
+	CHECK(rc == 0 && offloads == 1 && installs == 0 && q.offload == 1 && q.installed == 1,
+	      "the next serve ADOPTS the held form, no reinstall (offloads %d installs %d)",
+	      offloads, installs);
+	CHECK(strstr(said, "kept from this daemon's earlier serve") != NULL, "and says so: %s", said);
+	free(said);
+
+	capture_begin();
+	reac_qdisc_release_all();
+	said = capture_end();
+	CHECK(removes == 1 && fake_offloaded == 0, "the exit removes it once (removes %d)", removes);
+	free(said);
+
+	/* THE TABLE OF HELD HARDWARE FORMS IS FINITE (32). A device past it is NOT given the
+	 * hardware form: one the exit could not remove would be a form left on the NIC, so it
+	 * takes the software form, and the refusal is named. */
+	fake_state = REAC_ETF_QDISC_NONE; installs = removes = offloads = 0;
+	fake_capable = 1; fake_offload_rc = 0; fake_offload_takes = 1; fake_offloaded = 0;
+	for (unsigned i = 1; i <= 32; i++) {
+		struct reac_qdisc qi;
+		memset(&qi, 0, sizeof qi);
+		fake_ifindex = 1000 + i;
+		capture_begin();
+		rc = reac_qdisc_arm(&qi, "hwN", 1);
+		said = capture_end();
+		free(said);
+		CHECK(rc == 0 && qi.offload == 1, "hardware form %u of 32 is taken", i);
+		reac_qdisc_release(&qi);
+	}
+	{
+		struct reac_qdisc qo;
+		memset(&qo, 0, sizeof qo);
+		fake_ifindex = 2000;
+		offloads = installs = 0;
+		capture_begin();
+		rc = reac_qdisc_arm(&qo, "hwN", 1);
+		said = capture_end();
+		CHECK(rc == 0 && qo.offload == 0 && offloads == 0 && installs == 1,
+		      "the 33rd device is not given a hardware form it could never release "
+		      "(offload %d offloads %d installs %d)", qo.offload, offloads, installs);
+		CHECK(strstr(said, "32 hardware launches") != NULL,
+		      "and the refusal is named: %s", said);
+		free(said);
+		reac_qdisc_release(&qo);
+	}
+	capture_begin();
+	reac_qdisc_release_all();
+	said = capture_end();
+	free(said);
+	fake_ifindex = 0;
+	fake_state = REAC_ETF_QDISC_NONE; fake_offloaded = 0;
+
+	/* The kernel refuses the offload (a NIC without a launch engine, a veth): the
+	 * software form, and the refusal named once. */
+	memset(&q, 0, sizeof q);
+	fake_state = REAC_ETF_QDISC_NONE; installs = removes = offloads = 0;
+	fake_capable = 1; fake_offload_rc = -EOPNOTSUPP;
+	capture_begin();
+	rc = reac_qdisc_arm(&q, "lo", 1);
+	said = capture_end();
+	CHECK(rc == 0 && offloads == 1 && installs == 1 && q.offload == 0 && q.installed == 1,
+	      "a refused offload falls back to the software form (offloads %d installs %d)",
+	      offloads, installs);
+	CHECK(strstr(said, "software ETF on lo, not the hardware launch: the kernel refused") != NULL,
+	      "and names the refusal: %s", said);
+	CHECK(!strcmp(reac_qdisc_launch(q.ifindex), "software"),
+	      "the launch reads software, got %s", reac_qdisc_launch(q.ifindex));
+	free(said);
+	reac_qdisc_release(&q);
+
+	/* THE SABOTAGE THE ISSUE NAMES, as the kernel would show it: an offload install the
+	 * kernel ACKs and does not report on (the flag dropped). Not claimed: taken away,
+	 * the software form installed, and said. */
+	memset(&q, 0, sizeof q);
+	fake_state = REAC_ETF_QDISC_NONE; installs = removes = offloads = 0;
+	fake_capable = 1; fake_offload_rc = 0; fake_offload_takes = 0;
+	capture_begin();
+	rc = reac_qdisc_arm(&q, "lo", 1);
+	said = capture_end();
+	CHECK(rc == 0 && offloads == 1 && removes == 1 && installs == 1 && q.offload == 0,
+	      "an offload the kernel does not report is not claimed (offloads %d removes %d "
+	      "installs %d offload %d)", offloads, removes, installs, q.offload);
+	CHECK(strstr(said, "the kernel does not report it on") != NULL, "and says so: %s", said);
+	free(said);
+	reac_qdisc_release(&q);
+
+	/* No PHC: no offload attempted at all, and the reason said. */
+	memset(&q, 0, sizeof q);
+	fake_state = REAC_ETF_QDISC_NONE; installs = removes = offloads = 0;
+	fake_capable = 0; fake_offload_takes = 1;
+	capture_begin();
+	rc = reac_qdisc_arm(&q, "lo", 1);
+	said = capture_end();
+	CHECK(rc == 0 && offloads == 0 && installs == 1,
+	      "a device with no PHC goes straight to software (offloads %d installs %d)",
+	      offloads, installs);
+	CHECK(strstr(said, "not the hardware launch: no PTP hardware clock") != NULL,
+	      "and says why: %s", said);
+	free(said);
+	reac_qdisc_release(&q);
+
+	/* ---- 5. the launch queue is renewed after the system clock was set back */
+	static struct reac_pacer pacer;
+	memset(&q, 0, sizeof q);
+	fake_state = REAC_ETF_QDISC_NONE; fake_install_rc = 0; fake_capable = 0;
+	capture_begin();
+	(void)reac_qdisc_arm(&q, "lo", 1);
+	free(capture_end());
+
+	/* CONTROL: no hold, nothing is touched. */
+	installs = removes = tellings = 0; fake_hold = 0;
+	CHECK(reac_qdisc_follow_clock(&q, &pacer) == 0 && installs == 0 && tellings == 0,
+	      "a usable queue is left alone (installs %d)", installs);
+
+	fake_hold = 1;
+	capture_begin();
+	rc = reac_qdisc_follow_clock(&q, &pacer);
+	said = capture_end();
+	CHECK(rc == 0 && installs == 1 && tellings == 1 && told_hold == 1,
+	      "a stale queue is replaced and the pacer told (rc %d installs %d told %u)", rc,
+	      installs, told_hold);
+	CHECK(q.installed == 1 && q.ifindex > 0, "the queue stays on record for the exit");
+	CHECK(strstr(said, "renewed the etf qdisc on lo") != NULL, "and says so: %s", said);
+	free(said);
+	CHECK(reac_qdisc_follow_clock(&q, &pacer) == 0 && installs == 1 && tellings == 1,
+	      "the same hold is answered once (installs %d)", installs);
+	fake_hold = 2;
+	capture_begin();
+	(void)reac_qdisc_follow_clock(&q, &pacer);
+	free(capture_end());
+	CHECK(installs == 2 && told_hold == 2, "a second set of the clock is answered again");
+
+	/* The kernel refuses, and has already taken the old queue away: said once, the pacer
+	 * is not told, and the record says what is true. */
+	fake_hold = 3; fake_install_rc = -EPERM; fake_state = REAC_ETF_QDISC_NONE; tellings = 0;
+	capture_begin();
+	rc = reac_qdisc_follow_clock(&q, &pacer);
+	(void)reac_qdisc_follow_clock(&q, &pacer);
+	said = capture_end();
+	CHECK(rc == -EPERM && tellings == 0 && installs == 3,
+	      "a refused renewal is not reported as one (rc %d told %d installs %d)", rc, tellings,
+	      installs);
+	CHECK(q.installed == 0, "no queue is on record when none is there");
+	CHECK(strstr(said, "CANNOT RENEW the etf qdisc on lo") != NULL, "and is said: %s", said);
+	free(said);
+	fake_install_rc = 0;
+
+	/* Not ours, and the hardware form: neither is touched. */
+	memset(&q, 0, sizeof q);
+	fake_hold = 4; installs = removes = offloads = tellings = 0;
+	CHECK(reac_qdisc_follow_clock(&q, &pacer) == -ENOENT && installs + removes + tellings == 0,
+	      "a queue this daemon did not install is left alone");
+	memset(&q, 0, sizeof q);
+	q.installed = 1; q.offload = 1; q.ifindex = 1; strcpy(q.ifname, "lo");
+	capture_begin();
+	rc = reac_qdisc_follow_clock(&q, &pacer);
+	said = capture_end();
+	CHECK(rc == -ENOTSUP && installs + removes + offloads + tellings == 0,
+	      "the hardware form is left alone (rc %d)", rc);
+	CHECK(strstr(said, "HARDWARE LAUNCH on lo is not renewed") != NULL, "and says so: %s", said);
 	free(said);
 
 	printf(fails ? "FAIL %d\n" : "OK\n", fails);

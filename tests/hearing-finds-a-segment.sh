@@ -280,16 +280,17 @@ PPID2=$!
 sleep 3
 
 # The hearing end: no flags, an EMPTY home — nothing declares an interface.
+free_ports "$CONF" hear0 pin0 boxm0 pinm0 cold0 cold1 venue0 trunk0 trunk1
 HOME="$CONF" REAC_DEBUG=1 "$BIN" >"$LOG" 2>&1 &
 PID=$!
-sleep 4
+sleep 7
 kill -0 $PID 2>/dev/null || {
 	echo "hearing daemon never got running"; tail -3 "$LOG"; exit 1
 }
 grep -q "hearing: .* Ethernet interface" "$LOG" || { echo "FAIL: no hearing banner"; cat "$LOG"; exit 1; }
 grep -q "\[hear0\] listening — role auto (autodetected)" "$LOG" || { echo "FAIL: hear0 not sniffed, or its role did not resolve to auto"; cat "$LOG"; exit 1; }
-grep -qE "S_SEGMENT_HEARD.*\[hear0\]" "$LOG" || { echo "FAIL: master on the peer never heard"; cat "$LOG"; tail -5 "$PEER"; exit 1; }
-grep -qE "S_SEGMENT_UP.*\[hear0\]" "$LOG" || { echo "FAIL: heard but not served"; cat "$LOG"; exit 1; }
+wait_for "S_SEGMENT_HEARD.*\[hear0\]" 10 || { echo "FAIL: master on the peer never heard"; cat "$LOG"; tail -5 "$PEER"; exit 1; }
+wait_for "S_SEGMENT_UP.*\[hear0\]" 10 || { echo "FAIL: heard but not served"; cat "$LOG"; exit 1; }
 # AND IT WAS NEVER TAKEN. A wire with a master on it is not silent, so the masterless
 # licence must never have been granted here. This is an ABSENCE claim and it gets its
 # positive control at the end of the file, where the same string is REQUIRED to have
@@ -345,7 +346,13 @@ fi
 # link returns, so the master still on the peer is heard afresh.
 peer ip link set desk0 down; sleep 4.5
 grep -qE "S_SEGMENT_DROPPED.*\[hear0\]" "$LOG" || { echo "FAIL: no drop after the hold"; cat "$LOG"; exit 1; }
-peer ip link set desk0 up; sleep 5
+peer ip link set desk0 up
+# WAITED FOR, never timed: the hearing starts again on the link event, and how long the
+# grant takes is the runner's load, not this test's subject.
+for i in $(seq 100); do
+	[ "$(grep -c "\[hear0\] segment up" "$LOG")" -ge 2 ] && break
+	sleep 0.2
+done
 [ "$(grep -c "\[hear0\] listening — role auto (autodetected)" "$LOG")" -ge 2 ] || {
 	echo "FAIL: not sniffed again after the drop"; cat "$LOG"; exit 1; }
 [ "$(grep -c "\[hear0\] segment up" "$LOG")" -ge 2 ] || {
@@ -391,14 +398,18 @@ wait_for "\[hear0\] autodetected S-1608" 15 || {
 # nine minutes. Sized by the box and carrying the SAME reac.segment / reac.box.* on both
 # halves, because a console keys a stagebox off those props and a capture node that
 # belongs to no segment cannot be found by any client.
+#
+# THE PAIR IS NAMED AFTER THE BOX, not the interface (trunk-VLAN spec §11): the box above has
+# this address, and no registry here gives it a name. Its segment is still hear0.
+BOXN=reac-00-40-ab-c4-80-41
 sleep 2
 NODES=$(daemon_nodes $PID)
-cap=$(echo "$NODES" | awk '$1 == "reac-capture.hear0"')
-play=$(echo "$NODES" | awk '$1 == "reac-playback.hear0"')
-[ -n "$cap" ] || { echo "FAIL: no reac-capture.hear0 on the graph"; echo "$NODES";
+cap=$(echo "$NODES" | awk -v n="reac-capture.$BOXN" '$1 == n')
+play=$(echo "$NODES" | awk -v n="reac-playback.$BOXN" '$1 == n')
+[ -n "$cap" ] || { echo "FAIL: no reac-capture.$BOXN on the graph"; echo "$NODES";
 	grep -E "autodetected|NOT on the graph|stream ERROR|segment up|segment dropped|stream " "$LOG" | tail -25; exit 1; }
-[ -n "$play" ] || { echo "FAIL: no reac-playback.hear0 on the graph"; echo "$NODES"; exit 1; }
-[ "$(echo "$NODES" | awk '$1 == "reac-capture.hear0"' | wc -l)" -eq 1 ] || {
+[ -n "$play" ] || { echo "FAIL: no reac-playback.$BOXN on the graph"; echo "$NODES"; exit 1; }
+[ "$(echo "$NODES" | awk -v n="reac-capture.$BOXN" '$1 == n' | wc -l)" -eq 1 ] || {
 	echo "FAIL: more than one capture node for one segment"; echo "$NODES"; exit 1; }
 [ "$(echo "$cap" | awk '{print $2}')" = "hear0" ] || {
 	echo "FAIL: the capture node names no segment: $cap"; exit 1; }
@@ -408,11 +419,12 @@ play=$(echo "$NODES" | awk '$1 == "reac-playback.hear0"')
 	echo "FAIL: the capture node is not sized to the box: $cap"; exit 1; }
 [ "$(echo "$cap" | awk '{print $4}')" = "$(echo "$play" | awk '{print $4}')" ] || {
 	echo "FAIL: the two nodes of one segment carry different box MACs"; echo "$NODES"; exit 1; }
-# NO GHOST DOOR: every node this daemon published names a segment it actually serves.
+# NO GHOST DOOR: every node this daemon published names a segment it actually serves, or the box on it.
 while read -r name seg rest; do
 	[ -z "$name" ] && continue
 	case "$name" in
 	  *".$seg") : ;;
+	  *".$BOXN") [ "$seg" = hear0 ] || { echo "FAIL: the box's node names segment '$seg'"; echo "$NODES"; exit 1; } ;;
 	  *) echo "FAIL: node '$name' does not belong to segment '$seg'"; echo "$NODES"; exit 1 ;;
 	esac
 done <<< "$NODES"
@@ -424,7 +436,7 @@ done <<< "$NODES"
 CAPID=$(pw-dump | python3 -c "
 import json,sys
 for o in json.load(sys.stdin):
-    if o.get('type')=='PipeWire:Interface:Node' and o['info']['props'].get('node.name')=='reac-capture.hear0':
+    if o.get('type')=='PipeWire:Interface:Node' and o['info']['props'].get('node.name')=='reac-capture.$BOXN':
         print(o['id'])" | head -1)
 [ -n "$CAPID" ] || { echo "FAIL: cannot find the capture node to destroy"; exit 1; }
 pw-cli destroy "$CAPID" >/dev/null 2>&1
@@ -435,7 +447,7 @@ for i in $(seq 40); do
 	NEWID=$(pw-dump | python3 -c "
 import json,sys
 for o in json.load(sys.stdin):
-    if o.get('type')=='PipeWire:Interface:Node' and o['info']['props'].get('node.name')=='reac-capture.hear0':
+    if o.get('type')=='PipeWire:Interface:Node' and o['info']['props'].get('node.name')=='reac-capture.$BOXN':
         print(o['id'])" | head -1)
 	[ -n "$NEWID" ] && [ "$NEWID" != "$CAPID" ] && break
 	sleep 0.25
@@ -449,7 +461,7 @@ wait_for "reac-capture is back on the graph (attempt 1)" 10 || {
 	echo "FAIL: the node came back and the daemon never said so"; tail -10 "$LOG"; exit 1; }
 # ...and it is a whole node again, not a stub: same segment, same box, same width.
 NODES=$(daemon_nodes $PID)
-[ "$(echo "$NODES" | awk '$1 == "reac-capture.hear0" {print $2" "$3}')" = "hear0 ${FACT_BOX_S1608_IN}x$FACT_BOX_S1608_OUT" ] || {
+[ "$(echo "$NODES" | awk -v n="reac-capture.$BOXN" '$1 == n {print $2" "$3}')" = "hear0 ${FACT_BOX_S1608_IN}x$FACT_BOX_S1608_OUT" ] || {
 	echo "FAIL: the rebuilt capture node lost its identity"; echo "$NODES"; exit 1; }
 
 # WHAT THIS RIG CANNOT PROVE, said here rather than left as a gap: the graph-clock
@@ -485,7 +497,8 @@ kill -TERM $BOXPID 2>/dev/null; wait $BOXPID 2>/dev/null
 # exactly: nothing on the far end says anything, ever, until a master announces to it, so
 # a pinned master that waits for a classifying frame waits forever. Here the peer is a
 # bare veth end -- no daemon, no box, not one byte -- and the assertion is that OUR
-# announce is on the wire within 2 s of LINK. The peer's capture is what proves it left
+# announce is on the wire within 2 s of the listening window (3 s after LINK, a pinned master
+# included: arbitration spec §2d) with nobody having spoken. The peer's capture is what proves it left
 # this host; a journal line would only prove we decided to.
 mkdir -p "$CONF/.config/reac-pw"
 printf '[segment pin0]\nrole = master\n' >> "$CONF/.config/reac-pw/reac-pw.conf"
@@ -493,9 +506,9 @@ up_pair pin0 pbox0
 $in_peer python3 "$RT/sniff.py" pbox0 "$RT/pin0.cnt" & SNIFF1=$!
 wait_for "\[pin0\] listening — role master (reac-pw.conf): driving on link" 10 || {
 	echo "FAIL: a pinned master did not say it was driving on link"; tail -20 "$LOG"; exit 1; }
-for i in $(seq 20); do [ "$(seen x "$RT/pin0.cnt" "")" -gt 0 ] && break; sleep 0.1; done
+for i in $(seq 50); do [ "$(seen x "$RT/pin0.cnt" "")" -gt 0 ] && break; sleep 0.1; done
 [ "$(seen x "$RT/pin0.cnt" "")" -gt 0 ] || {
-	echo "FAIL: a pinned master on a silent wire put NOTHING on that wire within 2 s of"
+	echo "FAIL: a pinned master on a silent wire put NOTHING on that wire within 5 s of"
 	echo "      link -- which is the 2026-09-08 outage: it is waiting to be spoken to by"
 	echo "      a box that cannot speak first."; tail -20 "$LOG"; exit 1; }
 # ...and the box that could not have spoken first now answers, and establishes.
@@ -632,6 +645,7 @@ down_pair cold1 kdesk1
 # vbox0 -- which is exactly what a stagebox and a desk on one venue switch look like from
 # our side of the wire.
 VBOXMAC=00:40:ab:c4:80:51
+VBOXN=reac-$(echo $VBOXMAC | tr : -)   # what its nodes are named, while we master it
 VDESKMAC=00:40:ab:de:5c:03
 $in_peer python3 "$RT/sniff.py" vbox0 "$RT/venue.cnt" & SNIFFV=$!
 up_pair venue0 vbox0
@@ -677,7 +691,7 @@ wait_for_since "$VLINE0" "reac-master: .* -> ESTABLISHED" 25 || {
 	echo "FAIL: venue0 recognized the box and the pair never established"
 	tail -30 "$LOG"; tail -5 "$RT/venue-box.log"; exit 1; }
 sleep 1
-daemon_nodes $PID | grep -q "^reac-playback.venue0 " || {
+daemon_nodes $PID | grep -q "^reac-playback.$VBOXN venue0 " || {
 	echo "FAIL: venue0 is master and has no playback door -- the graph probe would then"
 	echo "      report its absence below whatever the daemon did. Nodes:"; daemon_nodes $PID; exit 1; }
 # THE PACE THE DOOR PUBLISHES IS THE PACE THE DAEMON IS KEEPING (0.5.4). Two publications
@@ -695,7 +709,7 @@ daemon_nodes $PID | grep -q "^reac-playback.venue0 " || {
 # journal, because the props publish was guarded on the SIGHTING SEQUENCE and a pace
 # change is not a sighting. 15 s is ~75 publish ticks and cannot pass by waiting.
 for ((i = 0; i < 30; i++)); do
-	VPACE=$(fld "$(daemon_node_props $PID reac-playback.venue0)" 12)
+	VPACE=$(fld "$(daemon_node_props $PID "reac-playback.$VBOXN")" 12)
 	CLK=$(grep "reac-clock:" "$LOG" | tail -1)
 	case "$CLK" in
 		*"locked to graph clock"*)       W=graph-ref ;;
@@ -747,10 +761,10 @@ wait_for "\[venue0\] segment up (tap, deferring to the master it heard)" 15 || {
 	echo "FAIL: yielded, but never came back up as the desk's tap"; tail -30 "$LOG"; exit 1; }
 # AND THE BOX IS NO LONGER GRANTED BY US. Two independent facts, because one of them
 # alone is a shape: the master DOOR is off the graph (a slave publishes no
-# reac-playback.<segment> -- reac_source_node.c's "what is not here is not an omission"),
+# reac-playback for the segment, by whatever name -- reac_source_node.c's "what is not here is not an omission"),
 # and we have stopped BROADCASTING, which is what granting and driving a box IS.
 sleep 2
-if daemon_nodes $PID | grep -q "^reac-playback.venue0 "; then
+if daemon_nodes $PID | grep -qE "^reac-playback[^ ]* venue0 "; then
 	echo "FAIL: we yielded venue0 to a desk and the master door is still on the graph"
 	daemon_nodes $PID; exit 1
 fi
@@ -969,26 +983,24 @@ down_pair boxm0 mbox0
 # and the operator read "not detected". What the switch position still costs is the head-amp,
 # and saying so is the console's job.
 #
-# THE PIN STILL DRIVES FIRST, and that is not a defect to test around. A pinned master is
-# served on LINK with no frame waited for, because a cold stagebox in slave mode transmits
-# nothing until a master announces to it (the 2026-09-08 outage). So the daemon cannot know
-# a box is mastering this wire until it has listened, and its own engine -- which classifies
-# every frame on that wire -- is what tells it, about a second later. The phase asserts the
-# END STATE: the segment comes down as a master and goes back up as that box's slave, at the
-# box's own width, carrying the box's identity.
+# THE PIN LISTENS FIRST. The port hears for 3 s after LINK before anything of ours sends
+# (arbitration spec §2d), so a box already mastering this wire is found before we drive it,
+# and the segment comes up straight as that box's slave, at the box's own width, carrying the
+# box's identity. Until 2026-12-22 the pin drove at once and was taken down again a second
+# later: two masters on one wire for that second.
 printf '[segment pinm0]\nrole = master\n' >> "$CONF/.config/reac-pw/reac-pw.conf"
 $in_peer "$FAKE" mbox1 "$BOXMAC" "$FACT_BOX_S0808_IN" 2000 >"$RT/boxm1.log" 2>&1 &
 FAKEPID2=$!
 sleep 0.5
 up_pair pinm0 mbox1
 $in_peer python3 "$RT/sniff.py" mbox1 "$RT/pinm0.cnt" & SNIFF5=$!
-wait_for "\[pinm0\] reac-pw.conf \[segment pinm0\] role pins this segment MASTER and .* JOINING it as its slave" 20 || {
+wait_for "\[pinm0\] segment up (slave, enrolling with the box that masters it, pinned by reac-pw.conf)" 20 || {
 	echo "FAIL: a pinned master beside a box on M did not join it"
 	grep -n "pinm0" "$LOG" | tail -20; tail -3 "$RT/boxm1.log"
 	echo "--- conf:"; cat "$CONF/.config/reac-pw/reac-pw.env"; exit 1; }
-wait_for "\[pinm0\] segment up (slave" 20 || {
-	echo "FAIL: joined in the journal, but the segment never came back up as a slave"
-	tail -20 "$LOG"; exit 1; }
+grep -q "\[pinm0\] segment up (master" "$LOG" && {
+	echo "FAIL: the pin drove a wire that already had a master before it listened"
+	grep -n "pinm0" "$LOG" | tail -20; exit 1; }
 sleep 1.5
 RP=$(daemon_node_props $PID reac-capture.pinm0)
 [ -n "$RP" ] || { echo "FAIL: the joined wire published NO capture node at all"

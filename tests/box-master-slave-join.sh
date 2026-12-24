@@ -195,6 +195,7 @@ FAKEPID=$!
 sleep 0.5
 ip link set bmx0 up; peer ip link set mbx0 up
 
+free_ports "$CONF" bmx0 bmx1 bmx2
 HOME="$CONF" REAC_DEBUG=1 REACPW_BOX_MASTER_FRAME="${REACPW_BOX_MASTER_FRAME:-mixer}" \
 	"$BIN" >"$LOG" 2>&1 &
 PID=$!

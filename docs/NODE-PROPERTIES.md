@@ -13,12 +13,20 @@ Two nodes per segment:
 
 | node | what it is |
 |---|---|
-| `reac-playback[.<segment>]` | `Audio/Sink` — the MASTER role's door. It carries the write params and the head-amp answer, and it exists only where reac-pw can send. |
-| `reac-capture[.<segment>]` | `Audio/Source` — the decoded wire. It mirrors the box badge and carries the segment's role/arbitration answer in every role. |
+| `reac-playback[.<name>]` | `Audio/Sink` — the MASTER role's door. It carries the write params and the head-amp answer, and it exists only where reac-pw can send. |
+| `reac-capture[.<name>]` | `Audio/Source` — the decoded wire. It mirrors the box badge and carries the segment's role/arbitration answer in every role. |
 
-`<segment>` is the interface name (`REAC_NAME` overrides it). A client keys on the
-`reac.segment` property rather than on the node name, so the same segment stays addressable
-when the role swaps and the other node becomes its door.
+`<name>` comes from the box, so a box moved to another port or VLAN keeps its node names and the
+links onto them. It is the name the console's stagebox registry
+(`~/.local/state/openmixer/stageboxes.json`) holds for the box, else the box's address:
+`reac-capture.drums`, or `reac-capture.reac-00-40-ab-c4-80-41`. Letters are lower-case, and every
+run of other characters is one `-`. The registry is read when the box arrives. `--name` and
+`REAC_NAME` win over it. A segment that has joined another master names no box: its nodes carry the
+interface name, or no suffix on the first segment.
+
+A client keys on the `reac.segment` property, which stays with the segment, rather than on the node
+name, so the same segment stays addressable when the box moves away, or when the role swaps and the
+other node becomes its door.
 
 ## Writing — `SPA_PARAM_Props`
 
@@ -48,7 +56,7 @@ that is the reason each write door below has a `.state` / `.refused` pair beside
 
 ## Reading — the head-amp door
 
-All on `reac-playback[.<segment>]`, the node that consumes the control keys, so one lookup
+All on `reac-playback[.<name>]`, the node that consumes the control keys, so one lookup
 yields the shape, the address, the travel, what is asserted, and why a write was refused.
 
 | property | value | meaning |
@@ -57,20 +65,23 @@ yields the shape, the address, the travel, what is asserted, and why a write was
 | `reac.headamp.caps` | `phantom,pad,sens` | the capability tokens a client builds its rows from |
 | `reac.headamp.base` | decimal, or `none` | the box's announced chassis strap — the wire address of its first input |
 | `reac.headamp.sens.max` | decimal (`55`) | the top step of the sens travel. A client renders the range it receives; a model with a different travel needs no new client |
-| `reac.headamp.asserted` | `ch:param=value,...`, `""` when nothing is set | the cells **this daemon** is putting on the wire, `param` being `0` phantom, `1` pad, `2` sens |
+| `reac.headamp.asserted` | `ch:param=value,...`, `""` when nothing is set | the cells **this daemon** sends the box that is there, the stored and the configured ones too, `param` being `0` phantom, `1` pad, `2` sens |
 | `reac.headamp.state` | `applied` \| `unavailable` | whether this segment has preamps reac-pw can address at all |
 | `reac.headamp.refused` | `none` \| `no-box` \| `box-master` \| `no-base` \| `bad-key` \| `out-of-range` | why a write does not reach the wire |
 
 `asserted` is a readback of **our** assertions, never a report from the box: the protocol has
 no head-amp readback in the other direction, so nothing on the wire ever confirms a cell.
-It outlives a box drop, because it is exactly the table reac-pw replays at the next
-establishment — the one mechanism that restores 48 V after a power-cycle.
+It outlives a box drop, because it is exactly the table reac-pw replays at the box's next
+establishment — the one mechanism that restores 48 V after a power-cycle, and after a
+restart of the daemon ([ENV-KNOBS.md](ENV-KNOBS.md#what-the-daemon-keeps)). The table belongs
+to the box, by its MAC: when another box joins, the property changes to that box's cells,
+and before any box has joined it holds the configured ones.
 
 The refusal codes, and which are standing facts:
 
 | code | it means | standing? |
 |---|---|---|
-| `no-box` | no model is recognised, so there are no preamps to address | yes, until a box enrols |
+| `no-box` | no model is recognised, or no box has joined yet, so there are no preamps to address and no box to keep a value for | yes, until a box enrols |
 | `box-master` | the box's REAC Mode switch is on M. Its preamps are configured through its serial port and no head-amp record exists on that wire in either direction | yes, for that segment |
 | `no-base` | a box, but no announced chassis strap. There is no wire address, and `0` is not a safe guess — it addresses an S-1608's preamps 32 slots low, silently | yes, until the strap arrives |
 | `bad-key` | the key does not address a cell: a non-numeric channel, no `.` after it, an unknown param name | no — only an arriving write produces it |
@@ -120,6 +131,25 @@ Its properties are the roster, one index-keyed group per segment the daemon runs
 | `reac.roster.<i>.role` | `auto` \| `master` \| `slave` \| `tap`, as RESOLVED — never as asked |
 | `reac.roster.<i>.source` | `autodetected`, or `conf:<file>` naming the file that pinned it |
 | `reac.roster.<i>.width` | the published pair's `in/out`, `0/0` where there is no pair |
+
+The same node lists the PORTS: one group per physical network interface, VLANs folded into it. This is
+the read-back of the Listener setting; [the README](../README.md) says what makes a port one.
+
+| property | meaning |
+|---|---|
+| `reac.port.n` | how many groups there are |
+| `reac.port.<i>.name` | the interface name, never a VLAN's. The index is an order, not an identity |
+| `reac.port.<i>.setting` | `auto` \| `listener` \| `free`, as the conf asks |
+| `reac.port.<i>.state` | `listening` (deciding, nothing sent yet) \| `clear` (no other master heard) \| `listener` \| `vlan-listener` (one VLAN is silent) \| `absent` |
+| `reac.port.<i>.reason` | why it is a listener: `set` \| `heard` \| `conflict`, or `none` |
+| `reac.port.<i>.master` | the other master's address, or `none` |
+| `reac.port.<i>.vlan` | the VLAN it was heard on, `0` untagged, or `none` |
+| `reac.port.<i>.kind` | what that master is, or `none` |
+| `reac.port.<i>.block` | the kernel block found on the port: `drop` \| `hold` \| `host` (the machine's own network port, not blocked) \| `none` |
+| `reac.port.<i>.sent` | frames that left the silent port since reac-pw started, by the port's own counter, or `none` |
+| `reac.port.<i>.dropped` | frames the block stopped, or `none` |
+| `reac.port.<i>.fault` | `none`, or the first that holds of `host-network` \| `sent` \| `drop-missing` \| `drop-lost` \| `second-master` \| `pinned-master` (another master was heard on a port pinned `master`) \| `crowded` (more VLANs than can be listened to, so nothing is sent) \| `keeper-stopped` (the reac-pw-listener service is not running) \| `not-kept` (the port has an alias of the operator's, so a reboot is not covered) |
+| `reac.port.<i>.fault.text` | the fault in one sentence for a person; never parsed |
 
 The first three states are a wire with no engine on it yet:
 

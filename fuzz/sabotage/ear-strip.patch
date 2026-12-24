@@ -1,0 +1,15 @@
+Breaks the check of fuzz/fuzz_ear.c:314 (the tag's four bytes are taken out of the frame and its length still counts them).
+Caught by the seed input "tagged" of fuzz_ear.
+
+diff --git a/src/reac_port_ear.c b/src/reac_port_ear.c
+index 0fe0caa..ee367c9 100644
+--- a/src/reac_port_ear.c
++++ b/src/reac_port_ear.c
+@@ -148,7 +148,6 @@ static void feed_classified(struct reac_port_ear *e, uint8_t *f, size_t n, int t
+ 		return;
+ 	while (((unsigned)f[at] << 8 | f[at + 1]) != REAC_ETHERTYPE) {
+ 		memmove(f + at, f + at + 4, n - at - 4);
+-		n -= 4;
+ 	}
+ 	reac_port_ear_feed(e, vid, f, n, own, now);
+ }

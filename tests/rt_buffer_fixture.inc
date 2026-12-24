@@ -7,6 +7,7 @@
  *
  * Every allocation is EXACTLY the size the buffer claims, so AddressSanitizer
  * reports the first byte a callback touches beyond what the buffer holds. */
+#include <errno.h>
 #include <spa/buffer/buffer.h>
 
 struct plane_spec {
@@ -39,10 +40,26 @@ int pw_stream_queue_buffer(struct pw_stream *s, struct pw_buffer *b)
 	return 0;
 }
 
+/* The fake stream is not a pw_stream, so the real set_rate would read past it. The
+ * callbacks hand the resampler a rate every cycle (reac_rate_match.h); record it, and
+ * answer as a link with no resampler does. */
+static double fx_rate;
+static int fx_rate_calls;
+
+int pw_stream_set_rate(struct pw_stream *s, double rate)
+{
+	(void)s;
+	fx_rate = rate;
+	fx_rate_calls++;
+	return -ENOTSUP;
+}
+
 /* The node property the main loop publishes the counter under: the last value a
  * pw_stream_update_properties call carried for it, and how many calls did. */
 static char fx_prop_val[32];
 static int fx_prop_calls;
+static char fx_drop_val[32];   /* the dropped-frames key, when a test publishes it */
+static int fx_drop_calls;
 
 int pw_stream_update_properties(struct pw_stream *s, const struct spa_dict *dict)
 {
@@ -52,6 +69,9 @@ int pw_stream_update_properties(struct pw_stream *s, const struct spa_dict *dict
 		if (strcmp(it->key, REACPW_PROP_HEALTH_RT_BAD_BUFFERS) == 0) {
 			snprintf(fx_prop_val, sizeof fx_prop_val, "%s", it->value);
 			fx_prop_calls++;
+		} else if (strcmp(it->key, REACPW_PROP_HEALTH_RT_DROPPED_FRAMES) == 0) {
+			snprintf(fx_drop_val, sizeof fx_drop_val, "%s", it->value);
+			fx_drop_calls++;
 		}
 	return 0;
 }

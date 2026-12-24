@@ -10,11 +10,12 @@
 #   fixture  the assertion compares against captured bytes or a real-world claim,
 #            which hold for the real protocol only
 #
-# ceiling: 7
+# ceiling: 8
 reac_box_capture_identity     libreac: ports parse, grant sweep and identity page at libreac's geometry
 reac_box_pin                  libreac: reac_box_catalogue carries libreac's per-model widths
 reac_headamp_state            libreac: reac_downstream_build frame size; fixture FX_L4_HEADAMP
 reac_link_budget              fixture: fits/does-not-fit claims about real 100 Mbit/s and 1 Gbit/s ports
+reac_own_stream               libreac: head-amp record and announce built at libreac's geometry
 reac_pacer                    libreac: reac_pacer frame builder; the knock's credit through its ingest
 reac_rate_cfg                 libreac: reac_pacer establish at libreac's cadence
 reac_rx_gate                  fixture: captured UP16 decoded by libreac
