@@ -639,9 +639,9 @@ static void usage(const char *p)
 	  "    REAC_TX=IFNAME             default: the same interface (this rig's masters\n"
 	  "                               always tx == live)\n"
 	  "    REAC_MIXER=m200|m300|m5000 default: m200\n"
-	  "    REAC_NAME=NAME             node suffix; default: the interface name (the FIRST\n"
-	  "                               --live segment defaults to bare names instead,\n"
-	  "                               matching every invocation before this one)\n"
+	  "    REAC_NAME=NAME             node suffix; default: the box's name or address.\n"
+	  "                               While no box names them: the interface name, and\n"
+	  "                               bare names on the FIRST --live segment\n"
 	  "    REAC_HEADAMP=\"CH:PARAM:VALUE ...\"  the head-amp re-assertion table, space or\n"
 	  "                               comma separated (replaces N --headamp flags)\n"
 	  "    REAC_BOX_CHANNELS=N        slave role: our own input width; default 16.\n"
@@ -1341,7 +1341,8 @@ static void listener_cfg_defaults(struct listener_cfg *c)
  * matching every invocation before this one, where an unnamed master gets
  * unnamed nodes); every OTHER segment defaults its name to its own interface,
  * so two segments never collide on "reac-capture"/"reac-playback" with
- * nothing in the conf to tell them apart. */
+ * nothing in the conf to tell them apart. A box this master recognises then names
+ * them after itself (autodetect_name_the_box). */
 static void listener_cfg_from_conf(struct listener_cfg *c, const char *iface, int is_first)
 {
 	listener_cfg_defaults(c);

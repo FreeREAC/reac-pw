@@ -13,12 +13,20 @@ Two nodes per segment:
 
 | node | what it is |
 |---|---|
-| `reac-playback[.<segment>]` | `Audio/Sink` — the MASTER role's door. It carries the write params and the head-amp answer, and it exists only where reac-pw can send. |
-| `reac-capture[.<segment>]` | `Audio/Source` — the decoded wire. It mirrors the box badge and carries the segment's role/arbitration answer in every role. |
+| `reac-playback[.<name>]` | `Audio/Sink` — the MASTER role's door. It carries the write params and the head-amp answer, and it exists only where reac-pw can send. |
+| `reac-capture[.<name>]` | `Audio/Source` — the decoded wire. It mirrors the box badge and carries the segment's role/arbitration answer in every role. |
 
-`<segment>` is the interface name (`REAC_NAME` overrides it). A client keys on the
-`reac.segment` property rather than on the node name, so the same segment stays addressable
-when the role swaps and the other node becomes its door.
+`<name>` comes from the box, so a box moved to another port or VLAN keeps its node names and the
+links onto them. It is the name the console's stagebox registry
+(`~/.local/state/openmixer/stageboxes.json`) holds for the box, else the box's address:
+`reac-capture.drums`, or `reac-capture.reac-00-40-ab-c4-80-41`. Letters are lower-case, and every
+run of other characters is one `-`. The registry is read when the box arrives. `--name` and
+`REAC_NAME` win over it. A segment that has joined another master names no box: its nodes carry the
+interface name, or no suffix on the first segment.
+
+A client keys on the `reac.segment` property, which stays with the segment, rather than on the node
+name, so the same segment stays addressable when the box moves away, or when the role swaps and the
+other node becomes its door.
 
 ## Writing — `SPA_PARAM_Props`
 
@@ -48,7 +56,7 @@ that is the reason each write door below has a `.state` / `.refused` pair beside
 
 ## Reading — the head-amp door
 
-All on `reac-playback[.<segment>]`, the node that consumes the control keys, so one lookup
+All on `reac-playback[.<name>]`, the node that consumes the control keys, so one lookup
 yields the shape, the address, the travel, what is asserted, and why a write was refused.
 
 | property | value | meaning |
