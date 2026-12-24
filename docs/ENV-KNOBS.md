@@ -62,7 +62,7 @@ behaviour unchanged.
 |---|---|---|
 | `REAC_TX=IFNAME` | The REAC TX NIC for this segment (master: the downstream sink; slave: the upstream return + handshake socket). | the same interface as the live/RX NIC |
 | `REAC_MIXER=m200\|m300\|m5000` | Master role: which desk name reac-pw logs as. Does not set the wire's pace-code byte — that comes from `--rate` alone, and grants are box-defined, so any box locks regardless of profile. | `m200` |
-| `REAC_NAME=NAME` | PipeWire node suffix (`reac-capture.NAME`, `reac-playback.NAME`) so more than one segment can coexist in the graph. | the interface name |
+| `REAC_NAME=NAME` | PipeWire node suffix (`reac-capture.NAME`, `reac-playback.NAME`) so more than one segment can coexist in the graph. | the box's name or address ([Node properties](NODE-PROPERTIES.md)); the interface name while no box names the nodes |
 | `REAC_HEADAMP="CH:PARAM:VALUE ..."` | Master role: the per-channel head-amp table the master sends to every box (space or comma separated). A cell a client set on a box since wins over it there ([What the daemon keeps](#what-the-daemon-keeps)). `CH` is the head-amp channel, `PARAM` is `phantom`\|`pad`\|`sens`, `VALUE` is 0/1 for phantom/pad or a raw SENS code. | unset (nothing configured) |
 | `REAC_BOX_CHANNELS=N` | Slave role: our own declared input width (even, 2..40; 8 = S-0808, 16 = S-1608, 32 = S-4000S). Sets the cold-connect/upstream/heartbeat width. **IGNORED under `role = box`** (2026-09-17 spec §2a, §5): a box row's `in_ch`/`out_ch` are its only width, and the key is read there only to be NAMED as ignored at start. | 16 |
 | `REAC_SRC_MAC=aa:bb:cc:dd:ee:ff` / `REAC_SRC_MAC_<segment>` | Our on-wire source MAC. | the TX NIC's own hardware address |

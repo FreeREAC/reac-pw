@@ -398,14 +398,18 @@ wait_for "\[hear0\] autodetected S-1608" 15 || {
 # nine minutes. Sized by the box and carrying the SAME reac.segment / reac.box.* on both
 # halves, because a console keys a stagebox off those props and a capture node that
 # belongs to no segment cannot be found by any client.
+#
+# THE PAIR IS NAMED AFTER THE BOX, not the interface (trunk-VLAN spec §11): the box above has
+# this address, and no registry here gives it a name. Its segment is still hear0.
+BOXN=reac-00-40-ab-c4-80-41
 sleep 2
 NODES=$(daemon_nodes $PID)
-cap=$(echo "$NODES" | awk '$1 == "reac-capture.hear0"')
-play=$(echo "$NODES" | awk '$1 == "reac-playback.hear0"')
-[ -n "$cap" ] || { echo "FAIL: no reac-capture.hear0 on the graph"; echo "$NODES";
+cap=$(echo "$NODES" | awk -v n="reac-capture.$BOXN" '$1 == n')
+play=$(echo "$NODES" | awk -v n="reac-playback.$BOXN" '$1 == n')
+[ -n "$cap" ] || { echo "FAIL: no reac-capture.$BOXN on the graph"; echo "$NODES";
 	grep -E "autodetected|NOT on the graph|stream ERROR|segment up|segment dropped|stream " "$LOG" | tail -25; exit 1; }
-[ -n "$play" ] || { echo "FAIL: no reac-playback.hear0 on the graph"; echo "$NODES"; exit 1; }
-[ "$(echo "$NODES" | awk '$1 == "reac-capture.hear0"' | wc -l)" -eq 1 ] || {
+[ -n "$play" ] || { echo "FAIL: no reac-playback.$BOXN on the graph"; echo "$NODES"; exit 1; }
+[ "$(echo "$NODES" | awk -v n="reac-capture.$BOXN" '$1 == n' | wc -l)" -eq 1 ] || {
 	echo "FAIL: more than one capture node for one segment"; echo "$NODES"; exit 1; }
 [ "$(echo "$cap" | awk '{print $2}')" = "hear0" ] || {
 	echo "FAIL: the capture node names no segment: $cap"; exit 1; }
@@ -415,11 +419,12 @@ play=$(echo "$NODES" | awk '$1 == "reac-playback.hear0"')
 	echo "FAIL: the capture node is not sized to the box: $cap"; exit 1; }
 [ "$(echo "$cap" | awk '{print $4}')" = "$(echo "$play" | awk '{print $4}')" ] || {
 	echo "FAIL: the two nodes of one segment carry different box MACs"; echo "$NODES"; exit 1; }
-# NO GHOST DOOR: every node this daemon published names a segment it actually serves.
+# NO GHOST DOOR: every node this daemon published names a segment it actually serves, or the box on it.
 while read -r name seg rest; do
 	[ -z "$name" ] && continue
 	case "$name" in
 	  *".$seg") : ;;
+	  *".$BOXN") [ "$seg" = hear0 ] || { echo "FAIL: the box's node names segment '$seg'"; echo "$NODES"; exit 1; } ;;
 	  *) echo "FAIL: node '$name' does not belong to segment '$seg'"; echo "$NODES"; exit 1 ;;
 	esac
 done <<< "$NODES"
@@ -431,7 +436,7 @@ done <<< "$NODES"
 CAPID=$(pw-dump | python3 -c "
 import json,sys
 for o in json.load(sys.stdin):
-    if o.get('type')=='PipeWire:Interface:Node' and o['info']['props'].get('node.name')=='reac-capture.hear0':
+    if o.get('type')=='PipeWire:Interface:Node' and o['info']['props'].get('node.name')=='reac-capture.$BOXN':
         print(o['id'])" | head -1)
 [ -n "$CAPID" ] || { echo "FAIL: cannot find the capture node to destroy"; exit 1; }
 pw-cli destroy "$CAPID" >/dev/null 2>&1
@@ -442,7 +447,7 @@ for i in $(seq 40); do
 	NEWID=$(pw-dump | python3 -c "
 import json,sys
 for o in json.load(sys.stdin):
-    if o.get('type')=='PipeWire:Interface:Node' and o['info']['props'].get('node.name')=='reac-capture.hear0':
+    if o.get('type')=='PipeWire:Interface:Node' and o['info']['props'].get('node.name')=='reac-capture.$BOXN':
         print(o['id'])" | head -1)
 	[ -n "$NEWID" ] && [ "$NEWID" != "$CAPID" ] && break
 	sleep 0.25
@@ -456,7 +461,7 @@ wait_for "reac-capture is back on the graph (attempt 1)" 10 || {
 	echo "FAIL: the node came back and the daemon never said so"; tail -10 "$LOG"; exit 1; }
 # ...and it is a whole node again, not a stub: same segment, same box, same width.
 NODES=$(daemon_nodes $PID)
-[ "$(echo "$NODES" | awk '$1 == "reac-capture.hear0" {print $2" "$3}')" = "hear0 ${FACT_BOX_S1608_IN}x$FACT_BOX_S1608_OUT" ] || {
+[ "$(echo "$NODES" | awk -v n="reac-capture.$BOXN" '$1 == n {print $2" "$3}')" = "hear0 ${FACT_BOX_S1608_IN}x$FACT_BOX_S1608_OUT" ] || {
 	echo "FAIL: the rebuilt capture node lost its identity"; echo "$NODES"; exit 1; }
 
 # WHAT THIS RIG CANNOT PROVE, said here rather than left as a gap: the graph-clock
@@ -640,6 +645,7 @@ down_pair cold1 kdesk1
 # vbox0 -- which is exactly what a stagebox and a desk on one venue switch look like from
 # our side of the wire.
 VBOXMAC=00:40:ab:c4:80:51
+VBOXN=reac-$(echo $VBOXMAC | tr : -)   # what its nodes are named, while we master it
 VDESKMAC=00:40:ab:de:5c:03
 $in_peer python3 "$RT/sniff.py" vbox0 "$RT/venue.cnt" & SNIFFV=$!
 up_pair venue0 vbox0
@@ -685,7 +691,7 @@ wait_for_since "$VLINE0" "reac-master: .* -> ESTABLISHED" 25 || {
 	echo "FAIL: venue0 recognized the box and the pair never established"
 	tail -30 "$LOG"; tail -5 "$RT/venue-box.log"; exit 1; }
 sleep 1
-daemon_nodes $PID | grep -q "^reac-playback.venue0 " || {
+daemon_nodes $PID | grep -q "^reac-playback.$VBOXN venue0 " || {
 	echo "FAIL: venue0 is master and has no playback door -- the graph probe would then"
 	echo "      report its absence below whatever the daemon did. Nodes:"; daemon_nodes $PID; exit 1; }
 # THE PACE THE DOOR PUBLISHES IS THE PACE THE DAEMON IS KEEPING (0.5.4). Two publications
@@ -703,7 +709,7 @@ daemon_nodes $PID | grep -q "^reac-playback.venue0 " || {
 # journal, because the props publish was guarded on the SIGHTING SEQUENCE and a pace
 # change is not a sighting. 15 s is ~75 publish ticks and cannot pass by waiting.
 for ((i = 0; i < 30; i++)); do
-	VPACE=$(fld "$(daemon_node_props $PID reac-playback.venue0)" 12)
+	VPACE=$(fld "$(daemon_node_props $PID "reac-playback.$VBOXN")" 12)
 	CLK=$(grep "reac-clock:" "$LOG" | tail -1)
 	case "$CLK" in
 		*"locked to graph clock"*)       W=graph-ref ;;
@@ -755,10 +761,10 @@ wait_for "\[venue0\] segment up (tap, deferring to the master it heard)" 15 || {
 	echo "FAIL: yielded, but never came back up as the desk's tap"; tail -30 "$LOG"; exit 1; }
 # AND THE BOX IS NO LONGER GRANTED BY US. Two independent facts, because one of them
 # alone is a shape: the master DOOR is off the graph (a slave publishes no
-# reac-playback.<segment> -- reac_source_node.c's "what is not here is not an omission"),
+# reac-playback for the segment, by whatever name -- reac_source_node.c's "what is not here is not an omission"),
 # and we have stopped BROADCASTING, which is what granting and driving a box IS.
 sleep 2
-if daemon_nodes $PID | grep -q "^reac-playback.venue0 "; then
+if daemon_nodes $PID | grep -qE "^reac-playback[^ ]* venue0 "; then
 	echo "FAIL: we yielded venue0 to a desk and the master door is still on the graph"
 	daemon_nodes $PID; exit 1
 fi

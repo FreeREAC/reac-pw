@@ -126,6 +126,12 @@ struct reac_sink_node {
 	uint8_t src[6];           /* our master MAC */
 	struct pw_loop *loop;
 	const char *inst;         /* per-instance node suffix (for filter (re)build) */
+	/* THE SEGMENT this node belongs to, as the instance name the daemon gave it at
+	 * create: reac.segment is reac_segment_name(seg_inst). Kept apart from `inst`
+	 * because a box names its own node pair (trunk-VLAN spec §11) and the segment
+	 * must not move when it does. */
+	const char *seg_inst;
+	char inst_buf[64];        /* the box's suffix once reac_sink_node_set_inst gave one */
 	char label[64];           /* effective box label on the node description ("" = none) */
 	char clock_ref[64];       /* operator-designated clock reference (#77); "" = none.
 	                           * OWN copy, not the caller's pointer: it is read from
@@ -2390,7 +2396,7 @@ static int sink_open_filter(struct reac_sink_node *n, const char *label)
 			 * A console keys its row on this value instead of parsing the node
 			 * name, which is what makes the same segment addressable when the
 			 * role swaps and the reac-capture node carries the key instead. */
-			REAC_PROP_SEGMENT, reac_segment_name(n->inst),
+			REAC_PROP_SEGMENT, reac_segment_name(n->seg_inst),
 			/* NO node.rate: on a filter that was a REQUEST for the graph to run at
 			 * the REAC rate, which an RME-driven graph refuses. The rate that matters
 			 * is the one in our FORMAT, which the adapter resamples from. */
@@ -2543,7 +2549,8 @@ struct reac_sink_node *reac_sink_node_new(struct pw_loop *loop,
 		return NULL;
 	reac_graph_driver_init(&n->gdrv, "reac-playback");
 	n->loop = loop;
-	n->inst = cfg->inst;          /* stable for the process; used by every filter build */
+	n->inst = cfg->inst;          /* used by every filter build; a box may rename it */
+	n->seg_inst = cfg->inst;      /* stable for the process: the segment never moves */
 	n->disco_ifname = cfg->ifname;
 	n->upstream_ring = cfg->upstream_ring;
 	n->upstream_quantum = cfg->upstream_quantum;
@@ -2896,6 +2903,15 @@ int reac_sink_node_ensure(struct reac_sink_node *n, int channels, const char *la
 	n->position = NULL;   /* the old stream's io area dies with it */
 	n->channels = want;
 	return sink_open_filter(n, label);
+}
+
+int reac_sink_node_set_inst(struct reac_sink_node *n, const char *inst)
+{
+	if (!n || !inst || !*inst || strlen(inst) >= sizeof n->inst_buf)
+		return -1;
+	snprintf(n->inst_buf, sizeof n->inst_buf, "%s", inst);
+	n->inst = n->inst_buf;
+	return 0;
 }
 
 void reac_sink_node_unpublish(struct reac_sink_node *n)
