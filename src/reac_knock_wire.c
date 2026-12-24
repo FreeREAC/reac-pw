@@ -9,6 +9,7 @@
 
 #include <reac/reac_ctrlblk.h>  /* reac_ctrl_parse: which answer frames are kept */
 #include <reac/reac_encode.h>   /* reac_downstream_build */
+#include "reac_libreac_sizes.h"   /* one step only: the calls pass the size of the buffer */
 
 
 /* THE BACKOFF STARTS AGAIN: on init, and on the first frame after a silence. */
@@ -268,7 +269,7 @@ int reac_knock_wire_run(struct reac_knock_wire *w, uint64_t now_ns,
 		} else {
 			/* The pacer's own two steps for a slot: a silent downstream frame with this
 			 * slot's counter, then the master's control block over it (none on a FILLER). */
-			reac_downstream_build(frame, NULL, 0, 0, counter, w->src);
+			reac_downstream_build(frame, sizeof frame, NULL, 0, 0, counter, w->src);
 			if (reac_master_stamp(&w->master, frame, emit, idx) == 0) {
 				if (send(ctx, frame, sizeof frame) == 0)
 					left = 1;

@@ -61,6 +61,7 @@
 #include <reac/reac_ctrl.h>
 #include <reac/reac_ctrlblk.h>
 #include <reac/reac_encode.h>
+#include "reac_libreac_sizes.h"   /* one step only: the calls pass the size of the buffer */
 #include <reac/reac_hunt.h>
 #include <reac/reac_master.h>
 
@@ -306,7 +307,7 @@ static void daemon_tick(struct daemon *d, struct wire *w, int poll)
 			enum reac_master_emit e = reac_master_next(&d->eng, &counter, &idx);
 			if (d->eng.state == REAC_M_GRANTING || d->eng.state == REAC_M_ESTABLISHED)
 				d->granting_seen = 1;
-			reac_downstream_build(frame, NULL, 0, 0, counter, OUR_MAC);
+			reac_downstream_build(frame, sizeof frame, NULL, 0, 0, counter, OUR_MAC);
 			reac_master_stamp(&d->eng, frame, e, idx);
 			wire_send(w, frame, sizeof frame);
 			d->eng_slot++;
