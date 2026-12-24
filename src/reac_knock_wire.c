@@ -11,7 +11,6 @@
 #include <reac/reac_encode.h>   /* reac_downstream_build */
 #include "reac_libreac_sizes.h"   /* one step only: the calls pass the size of the buffer */
 
-
 /* THE BACKOFF STARTS AGAIN: on init, and on the first frame after a silence. */
 static void backoff_reset(struct reac_knock_wire *w)
 {
