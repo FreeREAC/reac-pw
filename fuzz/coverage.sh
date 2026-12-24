@@ -39,20 +39,31 @@ funcs() {
 		strip_comment unquote parse_bool seg_get reac_segconf_parse_file cross_check \
 		reac_segconf_parse reac_segconf_find reac_segconf_ignored reac_segconf_role \
 		reac_segconf_role_file reac_segconf_ignore_file reac_segconf_model \
-		reac_segconf_knock reac_segconf_declared \
-		name_ok reac_declared_vlan_split reac_declared_vlan_add ;;
+		reac_segconf_knock reac_segconf_declared trunk_get parse_vids \
+		reac_segconf_trunk_find reac_segconf_trunk_vlans \
+		name_ok reac_declared_vlan_split reac_declared_vlan_add reac_declared_vlan_parent_ok ;;
 	pin) echo src/reac_box_pin.c :: reac_box_pin_parse ;;
 	headamp) echo src/reac_headamp_prop.c :: value_pod_to_byte param_name_to_id parse_key \
 		value_in_range reac_headamp_prop_parse reac_headamp_prop_parse_result ;;
+	saved) echo src/reac_headamp_saved.c src/reac_headamp_state.c :: crc32_of number word cells \
+		nibble box_mac reac_headamp_saved_parse reac_headamp_saved_render \
+		reac_headamp_saved_configure reac_headamp_asserted_render ;;
 	rate) echo src/reac_rate_cfg.c :: reac_rate_refuse_code reac_rate_is_closed reac_rate_bit \
 		reac_rate_best_drivable reac_rate_drivable_csv reac_rate_cfg_decide value_pod_to_hz \
 		reac_rate_prop_parse ;;
 	role) echo src/reac_role_cfg.c :: reac_role_refuse_code reac_role_cfg_changes \
 		reac_role_cfg_apply_state value_pod_to_role_flag reac_role_prop_parse ;;
 	qdisc) echo src/reac_qdisc.c :: reac_qdisc_etf_catchup_slots ;;
-	link) echo src/reac_link_alias.c src/reac_served_mark.c :: copy_attr nl_talk \
+	link) echo src/reac_link_alias.c src/reac_nl.c src/reac_served_mark.c :: copy_attr copy_link reac_nl_talk \
 		reac_link_alias_read reac_link_alias_write reac_served_decide remember \
 		reac_served_mark reac_served_unmark_all ;;
+	ear) echo src/reac_port_ear.c src/reac_own_macs.c :: reac_port_ear_forget reac_port_ear_close \
+		hunt_for reac_port_ear_feed feed_classified reac_port_ear_masters \
+		reac_port_ear_crowded reac_own_macs_has reac_own_echo_screen ;;
+	knock) echo src/reac_knock_wire.c :: backoff_reset reac_knock_wire_init slot_ns \
+		master_at_header reac_knock_wire_period_ns knock_peek knock_open knock_rest \
+		reac_knock_wire_step reac_knock_wire_heard reac_knock_wire_answer_taken \
+		reac_knock_wire_run ;;
 	*) echo "coverage.sh: no function list for harness '$1'" >&2; exit 2 ;;
 	esac
 }

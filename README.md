@@ -148,14 +148,52 @@ With no flags at all — the packaged shape — reac-pw works the rig out for it
 every linked Ethernet interface is sniffed, the first REAC frame heard makes it a
 segment, every VLAN sub-interface is an interface like any other, a tagged VLAN id
 with no sub-interface is created or named in a refusal, and every segment's ROLE is
-`auto`: a box mastering the wire is slave-joined, a desk mastering it is tapped, and a
+`auto`: a master on the wire makes the port a Listener, which sends nothing (next), and a
 silent wire is listened to and KNOCKED on, never flooded (below). Nothing in the
 environment can change a role.
+
+### A port with somebody else's master on it sends nothing
+
+After every link-up a port listens for 3 s, untagged and on every VLAN, before reac-pw
+sends anything on it. A REAC master heard there, a desk or a box switched to master, makes
+the port a **Listener**: what is on the wire is served as a tap, and the kernel drops every
+frame any program tries to send on that port or on a VLAN of it. It stays a Listener when
+the master leaves, and across a replug, a restart and a reboot, until you release it.
+
+```
+[port enp131s0]
+listener = no      # released: listen first, then the roles decide; joining a master TRANSMITS
+#listener = yes    # a Listener always, whatever a role says
+```
+
+A segment you pinned `slave` or `box` has been told to join, so a master heard there does
+not silence its port. If a second master appears where reac-pw is already the master, it
+stops and the port becomes a Listener. On a trunk with a segment pinned `master`, or with a
+box of ours on another VLAN, only the VLAN that master is on goes silent.
+
+The `reac-pw` node carries `reac.port.<i>.*` for every port: its setting and state, whose
+master it is, whether the drop is in the kernel (`block`), how many frames left the port
+while it was silent (`sent`, from the kernel's counter, since reac-pw started; 0 is right) and how many
+were dropped. `fault` is `none` or one word
+([the list](docs/NODE-PROPERTIES.md)), and `fault.text` says it in a sentence.
+
+- **The machine's own network port** is not cut off: reac-pw is silent there, other programs
+  are not, and `fault` says so. Only `listener = yes` puts the drop on it. It stays that
+  when its address goes, and a port NetworkManager manages counts as one before it has an
+  address, so a REAC port should be left unmanaged or set `listener = yes`.
+- **`reac-pw-listener`**, a small system service with a udev rule, puts the drop back at boot
+  and on a replug, before the link comes up. It reads which ports from the alias reac-pw
+  writes on them and keeps them in `/etc/reac-pw/listeners`. A port that already has an alias
+  of yours is not covered: `fault` says `not-kept`.
+- **Not covered:** a program that sends with `PACKET_QDISC_BYPASS` goes round the drop. `sent`
+  counts its frames and `fault` reports them.
+- `--live` runs are told their role on the command line and do not listen first; only
+  `listener = yes` refuses them.
 
 ### A silent wire: listen, then knock
 
 A master never pours its stream onto a wire, for as long as the daemon runs, to find out
-whether a box is there. A wire that carries no REAC frame for 500 ms has no master on it,
+whether a box is there. Once the port has listened (above), a wire that carries no REAC frame for 500 ms has no master on it,
 and a cold stagebox on it says nothing until a master speaks. So the daemon KNOCKS
 ([docs/KNOCK.md](docs/KNOCK.md) has the numbers and every citation):
 
@@ -208,9 +246,9 @@ Two, ruled on the rig on 2026-10-27, and both proven there the same day:
   tag`. Serving it would need the parent's receive path to tell untagged frames from VLAN
   frames, which the kernel hides from an ordinary socket (reac-pw#60, closed by the ruling).
 
-Mixed layouts are refused by name, never guessed at. What the daemon still owes on a trunk
-is finding a VLAN whose only box is cold (reac-pw#65): today a VLAN is created when its tag
-is heard, and a silent box sends none (next section).
+Mixed layouts are refused by name, never guessed at. A VLAN whose only box is cold sends no
+tag for the daemon to find it by, so a trunk's VLANs are declared once and minted cold
+(next section).
 
 ### A box behind a trunk
 
@@ -220,13 +258,29 @@ cold box that powers up, or whose switch port comes up, while the daemon runs: i
 presence flood is tagged on the trunk. A cold box that came up BEFORE the daemon and has
 been silent since sends nothing a trunk can carry, so nothing names its VLAN, and naming
 it as `[segment <nic>.<vid>]` in the conf does not create it either (that rule is the
-2026-09-23 ruling in `src/reac_declared_vlan.h`). For that box, the VLAN sub-interface
-must exist in the host's network config (`ip link add link <nic> name <nic>.<vid> type vlan
-id <vid>`, or a systemd-networkd `.netdev` as in [docs/fedora-network.md](docs/fedora-network.md));
-the daemon then knocks on it like any NIC. Two boxes on two VLANs through two switches
-therefore enrol with no file edited only when each one powers up while the daemon runs;
-otherwise each needs its VLAN in the host's network config. reac-pw#40 has the proposal
-for finding them without that.
+2026-09-23 ruling in `src/reac_declared_vlan.h`).
+
+For that box the trunk's VLANs are **declared once** (reac-pw#99, the owner's ruling of
+2026-11-15 for the fibre bench, where every box is cold behind the switch):
+
+```
+[trunk enp131s0]
+vlans = 11 12 13 14
+```
+
+Each `enp131s0.<vid>` is then minted at start, and again whenever the parent appears or
+the sub-interface goes, marked `reac-pw:minted`, and knocked on like any wire — bounded,
+backed off, never streamed at — so a box that has been silent since before the daemon
+started hears the knock on its own VLAN and answers it. Silence does not release a declared
+VLAN, and the exit removes exactly the ones the daemon minted; a sub-interface the host made
+is adopted and left as found. The list is a setting the console carries with the show and
+writes through its drop-in (`reac-pw.conf.d/50-openmixer.conf`) in these same words; by
+hand it goes in `reac-pw.conf`. An id that is not 1..4094, one listed twice, or more than
+the daemon serves on one trunk refuses the line by name and keeps what an earlier file said.
+Without a declaration the sub-interface can still be made in the host's network config
+(`ip link add link <nic> name <nic>.<vid> type vlan id <vid>`, or a systemd-networkd
+`.netdev` as in [docs/fedora-network.md](docs/fedora-network.md)), and the daemon knocks on
+it like any NIC.
 
 To override ONE segment — a switch mirror port, a recorder, a NIC to leave alone —
 write `~/.config/reac-pw/reac-pw.conf` by hand (`[segment IFNAME]` with `role =` or

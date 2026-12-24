@@ -1,3 +1,60 @@
+reac-pw (1.0.46) unstable; urgency=medium
+
+  * The 48 V, pad and gain a client sets are kept over a restart, for the box
+    they were set on.
+  * A box plugged in after another no longer gets the 48 V of the first
+    (FreeREAC/libreac#117).
+  * A box heard while the master still probes is no refusal
+    (FreeREAC/libreac#120).
+  * When the system clock is set back the launch queue is renewed, so the
+    master is not silent until the clock has caught up
+    (FreeREAC/libreac#127).
+  * A master whose port is kept silent sends nothing, also while the clock
+    is set back (FreeREAC/libreac#127).
+  * The sink steers by the ring it fills, and what the slave role sends is
+    two graph cycles old at the most (FreeREAC/libreac#127).
+  * A port that stood aside for a desk stays aside when the desk enrols a
+    stagebox (FreeREAC/libreac#129).
+  * A port that is down no longer keeps a thread busy (#178).
+  * Packaging: libreac is floored at 1.13.0, at build and at run time.
+
+ -- Pau Aliagas <linuxnow@gmail.com>  Wed, 23 Dec 2026 19:25:00 +0100
+
+reac-pw (1.0.45) unstable; urgency=medium
+
+  * The hardware launch where the NIC can take it, held for the daemon's
+    life; the health line names what launches the frames
+    (FreeREAC/reac-pw#102, FreeREAC/reac-pw#139).
+  * reac-pw-phc2sys@.service, the hardware launch's clock
+    (FreeREAC/reac-pw#139).
+  * A bridge, veth or tun is not a REAC segment: a physical NIC or a
+    VLAN on one (FreeREAC/reac-pw#101, FreeREAC/reac-pw#140).
+  * Packaging: libreac is floored at 1.12.3, whose soname is 1 for good
+    (libreac1, libreac.so.1), at build and at run time.
+
+ -- Pau Aliagas <linuxnow@gmail.com>  Sat, 21 Nov 2026 12:00:00 +0000
+
+reac-pw (1.0.44) unstable; urgency=medium
+
+  * New reac-pw-devel package (Debian: reac-pw-dev) with the facts
+    headers consumers pin (#108, #110).
+  * Packaging declares floors only on libreac: no consumer ceiling
+    (#111).
+  * The source node's follower rate is clamped at the sink's ppm bound,
+    and clamps are counted (#114).
+  * The sink and source process callbacks check the stream buffer before
+    reading it, an out-of-bounds fix (#116).
+  * The trunk's declared VLANs are minted cold and knocked on (#99,
+    #100).
+  * reac-pw's own unit tests for main.c, the sink and the capture node,
+    and the script-audit cuts (#117).
+  * reac_ifscan's test fails by name, not SIGSEGV, on a host without the
+    NICs it makes up (#124).
+  * A threat model; fuzz checks proven; the shared workflows, commit
+    checker and channel from Open-Mixer (#88, #89, #90, #94, #96).
+
+ -- Pau Aliagas <linuxnow@gmail.com>  Tue, 17 Nov 2026 12:00:00 +0000
+
 reac-pw (1.0.43) unstable; urgency=medium
 
   * Built against libreac 1.11 (libreac.so.7, libreac7): libreac,

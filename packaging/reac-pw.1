@@ -57,10 +57,18 @@ List every option and tunable.
 .TP
 .I ~/.config/reac-pw/reac-pw.conf
 The one hand-written override file: a \fB[segment IFNAME]\fR section per interface, with \fBrole =
-auto|master|slave|tap\fR and \fBignore = yes\fR. Without it every segment is decided from the wire.
+auto|master|slave|tap\fR and \fBignore = yes\fR; a \fB[trunk IFNAME]\fR section with \fBvlans = 11 12
+13\fR declares a trunk's VLANs once, each minted at start and knocked on, so boxes that are cold
+behind the switch enrol; a \fB[port NIC]\fR section with \fBlistener = yes\fR makes a physical port, and
+every VLAN on it, send nothing from any program, and \fBlistener = no\fR releases one that a master heard
+on the wire made silent. Without it every segment is decided from the wire.
 .TP
 .I ~/.config/reac-pw/reac-pw.env
 Per-user settings, host-wide or per segment.
+.TP
+.I /etc/reac-pw/listeners
+Written by the reac-pw-listener system service: the ports that send nothing, put back at every boot and
+replug.
 .PP
 Worked examples of both are installed with the package documentation.
 .SH SEE ALSO

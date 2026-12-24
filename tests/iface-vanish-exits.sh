@@ -18,9 +18,10 @@
 #
 # Runs entirely inside an unprivileged user+net namespace, so it creates and
 # destroys only its own dummy interfaces and cannot touch a live REAC segment.
-# Skips (77) where that namespace or PipeWire is unavailable.
+# Skips (77) where that namespace is unavailable.
 set -u
 . "$(dirname "$0")/facts.sh"   # FACT_<NAME>: the protocol's numbers, from their one declaration
+. "$(dirname "$0")/no-graph.sh"   # the daemon started here reaches nobody's sound server
 BIN="${1:?usage: $0 /path/to/reac-pw}"
 SKIP=77
 

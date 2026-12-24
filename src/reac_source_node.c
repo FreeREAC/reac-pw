@@ -4,7 +4,11 @@
 #include "reac_source_node.h"
 #include <reac/reac_link_state.h>
 #include "reac_node_ensure.h"  /* the shared same-box-or-rebuild decision */
+#include "reac_rate_match.h"   /* the ring level loop and its resampler ratio */
+#include "reac_pace_trim.h"    /* a master holds its rings with its own pace (#160) */
+#include "reac_graph_driver.h" /* naming a driver whose clock has no name (#159) */
 #include "reac_node_graph.h"   /* the shared is-it-on-the-graph reading */
+#include "reac_rt_planes.h"   /* what the RT callback may trust about a buffer */
 #include "reac_sink_format.h"  /* the shared Format pod builder + renegotiate decision
                                  * ("one wire, one rate" — see
                                  * reac_sink_format.h's revised SCOPE note) */
@@ -25,6 +29,7 @@
 #include <pipewire/pipewire.h>
 #include <pipewire/stream.h>
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdatomic.h>
@@ -49,7 +54,6 @@
  * the ring hands back, so the RT path still writes straight into the buffer planes. */
 struct reac_source_node {
 	struct pw_stream *stream;
-	struct spa_io_rate_match *rate_match; /* node-level; NULL until a resampler exists */
 	struct spa_hook listener;
 	struct reac_ring *ring;
 	struct reac_rx *rx;
@@ -72,10 +76,18 @@ struct reac_source_node {
 	char clock_ref[64];
 	struct spa_io_position *position;   /* SPA_IO_Position area; NULL until configured */
 	char graph_clock[64];               /* last driver clock name seen (REAC_DEBUG line) */
+	uint32_t graph_clock_id;            /* and its driver's node id; SPA_ID_INVALID = none */
+	/* An unnamed driver, identified by its node (reac_graph_driver.h, #159). */
+	struct reac_graph_driver gdrv;
+	char gdrv_name[64];                 /* RT scratch for the composed name */
 	/* One diagnostic line, composed by the RT callback and printed by the main loop.
 	 * The flag is the whole handshake: RT writes the buffer only while it is 0 and then
 	 * sets it; main reads only while it is 1 and then clears it. */
 	_Atomic int log_pending;
+	/* Cycles on_process skipped because the stream buffer was not what it needs
+	 * (reac_rt_planes.h). RT increments, main reads (reac_source_node_bad_buffers). */
+	_Atomic uint32_t rt_bad_buffers;
+	int64_t bad_buffers_last;       /* what the node last showed; -1 = nothing yet */
 	char log_line[160];
 	float scratch[REAC_MAX_QUANTUM]; /* sink for absent planes; never read back */
 
@@ -87,6 +99,34 @@ struct reac_source_node {
 	 * a skipped cycle safe). MAIN-LOOP-only write; on_process (RT) reads it as
 	 * the first check, relaxed load. */
 	_Atomic int rate_reconnecting;
+	/* THE RX RING'S LEVEL LOOP (reac_rate_match.h, reac-pw#157). RT-owned; what the main
+	 * loop shows of it goes through the three atomics below. rate_match_off is const
+	 * after construction (REACPW_RATE_MATCH=0). */
+	struct reac_fill_loop fill_loop;
+	int rate_match_off;
+	/* THE MASTER'S PACE TRIM (reac_pace_trim.h), owned by the segment's sink. While it is
+	 * engaged the sink publishes the GRAPH reference (this node does not), and while the
+	 * discipline follows it the wire runs at the graph's rate and this ring holds with no
+	 * resampler. Borrowed like `pacer`; NULL on a slave. pace_held is RT-only: 1 while
+	 * this node keeps its resampler at the fixed ratio for that reason. */
+	const struct reac_pace_trim *pace_trim;
+	int pace_held;
+	/* The RX prime (on_process): RT-only state, and the samples of silence it gave the
+	 * graph instead of a read, cumulative (shown on the REAC_DEBUG ring line). */
+	int rx_priming;
+	int rx_short;              /* the last read came up short of the quantum */
+	_Atomic uint64_t rx_primed;
+	/* The correction set_rate last took, in milli-ppm, and whether it ever took one:
+	 * "never" is a link with no resampler, which reads "n/a", not 0. */
+	_Atomic int rate_match_milli_ppm;
+	_Atomic int rate_match_present;
+	/* Samples the loop pinned at +-REAC_RATE_MATCH_MAX_PPM, cumulative. RT writes;
+	 * uint32_t so it is lock-free on 32-bit targets. */
+	_Atomic uint32_t rate_clamped;
+	int64_t rate_match_last;     /* milli-ppm last stamped on the node; INT64_MIN = none,
+	                              * INT64_MAX = "n/a" (main loop) */
+	uint64_t rate_match_stamp_ns;/* when it was stamped (main loop) */
+	uint64_t rate_match_log_ns;  /* when REAC_DEBUG last printed it (main loop) */
 
 	/* THE SLAVE ROLE'S ONLY DOOR. A slave has no reac-playback node — main.c's
 	 * listener_open builds reac_sink_node for the master branch alone — so this
@@ -132,9 +172,15 @@ static void on_process(void *data)
 	 * about the graph and not about this cycle's buffer: a cycle with nothing to
 	 * dequeue still had a driver, and that driver is the reference we are grading.
 	 * Inert unless the segment has a pacer and it is following (reac_pacer.h). */
-	if (n->pacer && n->position) {
+	int trim_engaged = n->pace_trim &&
+	                   atomic_load_explicit(&n->pace_trim->engaged, memory_order_acquire);
+	if (n->pacer && n->position && !trim_engaged) {
 		const struct spa_io_clock *c = &n->position->clock;
-		reac_pacer_clock_publish_graph(n->pacer, c->name,
+		/* The driver's own clock name, or for an unnamed one the name its node earns
+		 * (an ALSA PCM opened by card id, #159), or "" — which the pacer refuses. */
+		const char *gname = reac_graph_driver_name(&n->gdrv, c, n->gdrv_name,
+		                                           sizeof n->gdrv_name);
+		reac_pacer_clock_publish_graph(n->pacer, gname,
 		                               (c->flags & SPA_IO_CLOCK_FLAG_FREEWHEEL) != 0,
 		                               c->rate_diff, c->nsec, n->clock_ref);
 		/* REAC_DEBUG only, and only when the DRIVER CHANGES: which clock is driving
@@ -149,14 +195,23 @@ static void on_process(void *data)
 		 * same shape as the pacer's event ring in miniature. One line per driver
 		 * change, only under REAC_DEBUG, and dropped rather than queued twice if the
 		 * main loop has not drained the last one. */
-		if (n->debug && strncmp(n->graph_clock, c->name, sizeof n->graph_clock - 1) != 0 &&
+		/* KEYED ON THE DRIVER'S ID AS WELL AS THE NAME: an unnamed clock compared equal
+		 * to the empty initial name, so the one driver this line most needed to report
+		 * was the one it never printed (#159). */
+		if (n->debug && (c->id != n->graph_clock_id ||
+		                 strncmp(n->graph_clock, gname, sizeof n->graph_clock - 1) != 0) &&
 		    atomic_load_explicit(&n->log_pending, memory_order_acquire) == 0) {
-			snprintf(n->graph_clock, sizeof n->graph_clock, "%s", c->name);
-			snprintf(n->log_line, sizeof n->log_line,
-			         "reac-pw: %s: graph clock = %s (%s)\n", n->nodename,
-			         c->name[0] ? c->name : "(unnamed)",
-			         reac_clock_name_is_hardware(c->name) ? "a hardware clock"
-			                                              : "refused: not a hardware clock");
+			n->graph_clock_id = c->id;
+			snprintf(n->graph_clock, sizeof n->graph_clock, "%s", gname);
+			if (gname[0])
+				snprintf(n->log_line, sizeof n->log_line,
+				         "reac-pw: %s: graph clock = %s (%s)\n", n->nodename, gname,
+				         reac_clock_name_is_hardware(gname)
+				                 ? "a hardware clock" : "refused: not a hardware clock");
+			else
+				snprintf(n->log_line, sizeof n->log_line,
+				         "reac-pw: %s: graph clock unnamed (driver node %u): refused "
+				         "until it is identified\n", n->nodename, c->id);
 			atomic_store_explicit(&n->log_pending, 1, memory_order_release);
 		}
 	}
@@ -166,6 +221,14 @@ static void on_process(void *data)
 	if (!pwb)
 		return;                 /* no buffer this cycle — leave the ring untouched */
 	struct spa_buffer *buf = pwb->buffer;
+	/* A BUFFER WITHOUT A PLANES ARRAY costs the cycle (counted; the ring keeps its frames
+	 * for the next one). Every other fault costs only its own plane, below.
+	 * (reac_rt_planes.h) */
+	if (!reac_rt_buffer_usable(buf)) {
+		atomic_fetch_add_explicit(&n->rt_bad_buffers, 1, memory_order_relaxed);
+		pw_stream_queue_buffer(n->stream, pwb);
+		return;
+	}
 	/* How many frames the consumer wants, bounded by what the plane can hold. A
 	 * stream buffer is sized by the ADAPTER at OUR rate, so this is already the
 	 * REAC-pace frame count — PipeWire resamples it to the graph on the way out. */
@@ -182,19 +245,23 @@ static void on_process(void *data)
 	 * read out of the ring and discarded, keeping all planes aligned and never
 	 * dereferencing a NULL port buffer in the RT path. */
 	float *dst[REAC_MAX_CHANNELS];
+	bool plane_ok[REAC_MAX_CHANNELS];
 	int got_ports = 0;
 	for (int c = 0; c < n->channels; c++) {
-		/* A plane the adapter did not give us is discarded into scratch, so the
-		 * ring's ONE shared read cursor stays aligned across channels and the RT
-		 * path never dereferences NULL. */
-		float *plane = ((uint32_t)c < buf->n_datas) ? buf->datas[c].data : NULL;
-		if (plane) {
-			dst[c] = plane;
+		/* A plane the adapter did not give us, or that cannot hold this cycle by its OWN
+		 * size, is discarded into scratch, so the ring's ONE shared read cursor stays
+		 * aligned across channels, the RT path never dereferences NULL or writes past
+		 * the plane, and every other plane plays. */
+		plane_ok[c] = reac_rt_plane_ok(buf, c, nframes * (uint32_t)sizeof(float), false);
+		if (plane_ok[c]) {
+			dst[c] = buf->datas[c].data;
 			got_ports++;
 		} else {
 			dst[c] = n->scratch;
 		}
 	}
+	if (got_ports < n->channels)
+		atomic_fetch_add_explicit(&n->rt_bad_buffers, 1, memory_order_relaxed);
 	if (got_ports == 0) {
 		pw_stream_queue_buffer(n->stream, pwb);
 		return;                 /* no planes — leave the ring for a real consumer */
@@ -206,9 +273,39 @@ static void on_process(void *data)
 	 * producer's drop-newest chops the stream once per cycle (a quantum-rate buzz).
 	 * SPSC-safe — the consumer owns tail. The clock loop handles fine drift; this
 	 * only catches gross over-fill. */
+	/* WHERE THE PACE HOLDS THIS RING (see the loop below): only on an equal-rate link, and
+	 * only while the discipline follows the reference the sink's trim rides on. */
+	int hold_by_pace = trim_engaged && n->pacer && n->position &&
+	                   n->position->clock.rate.denom == (uint32_t)n->sample_rate &&
+	                   (atomic_load_explicit(&n->pacer->clock_pace, memory_order_relaxed)
+	                    & 0xffu) == (uint32_t)REAC_CLOCK_SRC_GRAPH;
+	/* THE RX PRIME (reac-pw#160), the TX prime's twin. Held by the pace, this ring keeps
+	 * the level it had when the pace took it over - whatever the start or the last
+	 * resampled cycle left - and nothing moves it back. So when the pace takes it over,
+	 * and after a read the ring could not fill, the graph gets SILENCE instead of a read
+	 * until the ring holds three reads' worth (the level the resampler held it at, two
+	 * left after the read): one block of silence where the audio was starting or had
+	 * just broken, instead of a ring sitting a few milliseconds from empty. Counted. */
+	if (!hold_by_pace)
+		n->rx_priming = 0;
+	else if (!n->pace_held || n->rx_short)
+		n->rx_priming = 1;
+	int primed_now = 0;
+	if (n->rx_priming) {
+		if (reac_ring_readable(n->ring) < 3 * nframes) {
+			for (int ch = 0; ch < n->channels; ch++)
+				memset(dst[ch], 0, nframes * sizeof(float));
+			atomic_fetch_add_explicit(&n->rx_primed, nframes, memory_order_relaxed);
+			primed_now = 1;
+		} else {
+			n->rx_priming = 0;
+		}
+	}
+
 	reac_ring_trim(n->ring, nframes * 4);
 
-	reac_ring_read_planar(n->ring, dst, n->channels, nframes);
+	if (!primed_now)
+		n->rx_short = reac_ring_read_planar(n->ring, dst, n->channels, nframes) < nframes;
 
 	/* Opt-in telemetry (REAC_DEBUG): publish the last ring-read peak/fill into the
 	 * rx diagnostics for the NON-RT feeder thread to print — no fprintf on the RT
@@ -231,39 +328,138 @@ static void on_process(void *data)
 		atomic_store_explicit(&n->rx->src_fill, (int)reac_ring_readable(n->ring), memory_order_relaxed);
 	}
 
-	/* FOLLOWER drift correction (Tier-A clock bridge). io_rate_match.rate is the
-	 * ratio PipeWire's async resampler applies to OUR output on each link; the
-	 * graph clock is the reference and we are the follower. The feeder tracks the
-	 * byte-14/15 counter slope vs CLOCK_MONOTONIC into a slowly-filtered ppm error
-	 * (locked to the long-term slope, not packet jitter) — we convert that to a
-	 * rate correction so the resampler chases the desk's TRUE rate. One rate_match
-	 * area is shared across the port group, so the first linked port carries it. */
-	int ppm_milli = atomic_load_explicit(&n->rx->ppm_error_milli, memory_order_relaxed);
-	double rate = 1.0 + (double)ppm_milli / 1e9; /* ppm*1000 -> fractional */
-	if (n->rate_match)
-		n->rate_match->rate = rate;
+	/* HOLD THE RING, AGAINST THE GRAPH (reac-pw#157). What is left in the ring after this
+	 * read is the integral of the wire's rate against the graph's, and nothing else, so
+	 * the level loop closes on it (reac_rate_match.h) and its integrator is the boundary
+	 * rate measured where it acts. The feeder's counter slope is NOT used: it is the wire
+	 * against CLOCK_MONOTONIC, and on a graph a real card drives it read the card's own
+	 * -47.7 ppm offset where the boundary was about -2 ppm.
+	 *
+	 * THE SETPOINT is two reads' worth left after the read (three before it), under the
+	 * trim above at four: the trim stays a ceiling the held ring never reaches, and a
+	 * quantum of wire jitter still leaves a full read behind it.
+	 *
+	 * APPLIED THROUGH pw_stream_set_rate (reac-pw#158), the one call that also raises
+	 * SPA_IO_RATE_MATCH_FLAG_ACTIVE; with the flag down audioconvert ignores the rate and
+	 * an equal-rate link is a passthrough. The figure is published only once set_rate
+	 * took it. REACPW_RATE_MATCH=0 leaves the resampler alone and the ring to the trim. */
+	/* NOT WHERE THE PACE HOLDS IT (reac_pace_trim.h, reac-pw#160). A master whose TX ring
+	 * steers its pacer runs the wire at the graph's rate, and the box, slaved to that
+	 * pace, returns its inputs at the same rate: this ring holds with the TX ring and the
+	 * samples reach the graph untouched. Only on an equal-rate link, and only while the
+	 * discipline really follows the reference the trim rides on; anywhere else (a slave,
+	 * a graph at another rate than the wire, a PHC or a designated box) the loop below
+	 * runs as before. */
+	if (hold_by_pace && !n->pace_held) {
+		pw_stream_set_rate(n->stream, 0.0);   /* <= 0: fixed ratio, flag down */
+		n->fill_loop = (struct reac_fill_loop){ 0 };
+		atomic_store_explicit(&n->rate_match_present, 0, memory_order_relaxed);
+	}
+	n->pace_held = hold_by_pace;
+	if (!n->rate_match_off && !hold_by_pace) {
+		double ppm = reac_fill_loop_step(&n->fill_loop, (double)reac_ring_readable(n->ring),
+		                                 2.0 * (double)nframes, (double)n->sample_rate,
+		                                 n->position ? n->position->clock.nsec : 0);
+		if (pw_stream_set_rate(n->stream, reac_rate_match_ratio(ppm)) == 0) {
+			atomic_store_explicit(&n->rate_match_milli_ppm, (int)lround(ppm * 1000.0),
+			                      memory_order_relaxed);
+			atomic_store_explicit(&n->rate_match_present, 1, memory_order_relaxed);
+		}
+		atomic_store_explicit(&n->rate_clamped, n->fill_loop.clamped, memory_order_relaxed);
+	}
 
-	/* Tell the adapter how much of each plane we filled. Every plane carries the
-	 * same frame count — the ring's read is planar and aligned by construction. */
+	/* Tell the adapter how much of each plane we filled: every plane that was written
+	 * carries the same frame count (the ring's read is planar and aligned by
+	 * construction); a plane that was not written says zero bytes. A plane with no chunk
+	 * has nothing to stamp. */
 	for (uint32_t c = 0; c < buf->n_datas; c++) {
+		if (buf->datas[c].chunk == NULL)
+			continue;
+		bool written = c < (uint32_t)n->channels && plane_ok[c];
 		buf->datas[c].chunk->offset = 0;
 		buf->datas[c].chunk->stride = (int32_t)sizeof(float);
-		buf->datas[c].chunk->size = nframes * (uint32_t)sizeof(float);
+		buf->datas[c].chunk->size = written ? nframes * (uint32_t)sizeof(float) : 0;
 	}
 	pw_stream_queue_buffer(n->stream, pwb);
 }
 
-/* PipeWire hands us the SPA_IO areas as the stream is configured. We stash the
- * SPA_IO_RateMatch area so on_process can publish the follower rate into it — the
- * adapter's resampler is what reads it, which is exactly the drift correction the
- * filter version did, now driving OUR OWN resampler instead of a peer's. */
+/* Cycles on_process skipped for a stream buffer it could not trust. Any thread. */
+uint32_t reac_source_node_bad_buffers(const struct reac_source_node *n)
+{
+	return n ? atomic_load_explicit(&n->rt_bad_buffers, memory_order_relaxed) : 0;
+}
+
+/* MAIN LOOP, every tick: the count above, as the node property
+ * REACPW_PROP_HEALTH_RT_BAD_BUFFERS, stamped when it moves (and once at 0 on a fresh
+ * node); and the RX ring's applied correction (reac-pw#157/#158) as
+ * REAC_PROP_HEALTH_RATE_MATCH, the key the sink already carries, at most once a second
+ * and only when it moved by 0.1 ppm — "n/a" while no resampler ever took one. Under
+ * REAC_DEBUG the same figure goes to stderr every 10 s with what it holds. */
+void reac_source_node_publish_health(struct reac_source_node *n)
+{
+	if (!n || !n->stream)
+		return;
+	uint32_t v = atomic_load_explicit(&n->rt_bad_buffers, memory_order_relaxed);
+	if (n->bad_buffers_last != (int64_t)v) {
+		char val[16];
+		snprintf(val, sizeof val, "%u", v);
+		struct pw_properties *props = pw_properties_new(REACPW_PROP_HEALTH_RT_BAD_BUFFERS,
+		                                                val, NULL);
+		if (props) {
+			reac_source_node_update_props(n, &props->dict);
+			pw_properties_free(props);
+			n->bad_buffers_last = (int64_t)v;
+		}
+	}
+
+	/* Identify a driver whose clock has no name, once per driver (#159). */
+	reac_graph_driver_poll(&n->gdrv, n->stream);
+
+	uint64_t now = reac_pacer_mono_ns();
+	if (now - n->rate_match_stamp_ns < 1000000000ull)
+		return;
+	int present = atomic_load_explicit(&n->rate_match_present, memory_order_relaxed);
+	int milli = atomic_load_explicit(&n->rate_match_milli_ppm, memory_order_relaxed);
+	int64_t key = present ? (int64_t)milli : INT64_MAX;   /* INT64_MAX = "n/a" */
+	char rm[24];
+	if (present)
+		snprintf(rm, sizeof rm, "%.1f", milli / 1000.0);
+	else
+		snprintf(rm, sizeof rm, "n/a");
+	if (n->debug && now - n->rate_match_log_ns >= 10000000000ull) {
+		n->rate_match_log_ns = now;
+		fprintf(stderr, "reac-pw: %s: rate-match %s ppm (wire vs graph, clamped %u) "
+		        "holding the RX ring at %u frames%s (primed %llu samples)\n", n->nodename,
+		        rm, atomic_load_explicit(&n->rate_clamped, memory_order_relaxed),
+		        reac_ring_readable(n->ring),
+		        n->pace_trim && atomic_load_explicit(&n->pace_trim->engaged,
+		                                             memory_order_relaxed)
+		        ? ", the TX ring's pace trim engaged" : "",
+		        (unsigned long long)atomic_load_explicit(&n->rx_primed,
+		                                                 memory_order_relaxed));
+	}
+	if (n->rate_match_last != INT64_MIN &&
+	    (key == n->rate_match_last ||
+	     (present && n->rate_match_last != INT64_MAX && llabs(key - n->rate_match_last) < 100)))
+		return;
+	struct pw_properties *props = pw_properties_new(REAC_PROP_HEALTH_RATE_MATCH, rm, NULL);
+	if (!props)
+		return;
+	reac_source_node_update_props(n, &props->dict);
+	pw_properties_free(props);
+	n->rate_match_last = key;
+	n->rate_match_stamp_ns = now;
+}
+
+/* PipeWire hands us the SPA_IO areas as the stream is configured. The position is the
+ * graph clock this node samples; the rate-match area is not kept, because the only
+ * correct way to drive it is pw_stream_set_rate (reac-pw#158), which finds it itself and
+ * answers -ENOTSUP while there is none. */
 static void on_io_changed(void *data, uint32_t id, void *area, uint32_t size)
 {
 	struct reac_source_node *n = data;
 	if (id == SPA_IO_Position)
 		n->position = (size >= sizeof(struct spa_io_position)) ? area : NULL;
-	if (id == SPA_IO_RateMatch)
-		n->rate_match = (size >= sizeof(struct spa_io_rate_match)) ? area : NULL;
 }
 
 /* MAIN LOOP. The Props write door — the slave role's only one (see the struct's
@@ -333,7 +529,9 @@ struct reac_source_node *reac_source_node_new(struct pw_loop *loop,
                                               const char *label,
                                               int master_role,
                                               struct reac_pacer *pacer,
-                                              const char *clock_ref)
+                                              const char *clock_ref,
+                                              int rate_match_off,
+                                              const struct reac_pace_trim *pace_trim)
 {
 	struct reac_source_node *n = calloc(1, sizeof *n);
 	if (!n)
@@ -342,11 +540,15 @@ struct reac_source_node *reac_source_node_new(struct pw_loop *loop,
 	 * this function returns: a field the RT path reads is never filled by the caller
 	 * afterwards. */
 	n->pacer = pacer;
+	n->pace_trim = pace_trim;
+	n->rate_match_off = rate_match_off != 0;
 	if (clock_ref) {
 		snprintf(n->clock_ref, sizeof n->clock_ref, "%s", clock_ref);
 		n->clock_ref[sizeof n->clock_ref - 1] = '\0';
 	}
 	atomic_init(&n->log_pending, 0);
+	n->bad_buffers_last = -1;
+	n->rate_match_last = INT64_MIN;
 	n->ring = ring;
 	n->rx = rx;
 	n->sample_rate = sample_rate;
@@ -359,6 +561,11 @@ struct reac_source_node *reac_source_node_new(struct pw_loop *loop,
 		n->debug = reac_conf_lookup("REAC_DEBUG", NULL, NULL, v, sizeof v) != REAC_CONF_NONE;
 	}
 	atomic_init(&n->rate_reconnecting, 0);
+	atomic_init(&n->rate_clamped, 0);
+	/* Before the connect, like every field the RT path reads. n->nodename is filled
+	 * below and lives as long as the node, which is all `who` needs. */
+	n->graph_clock_id = SPA_ID_INVALID;
+	reac_graph_driver_init(&n->gdrv, n->nodename);
 
 	char rate_str[16];
 	snprintf(rate_str, sizeof rate_str, "1/%d", sample_rate);
@@ -441,6 +648,7 @@ struct reac_source_node *reac_source_node_new(struct pw_loop *loop,
 	if (pw_stream_connect(n->stream, PW_DIRECTION_OUTPUT, PW_ID_ANY,
 	                      PW_STREAM_FLAG_MAP_BUFFERS | PW_STREAM_FLAG_RT_PROCESS,
 	                      params, 1) < 0) {
+		reac_graph_driver_reset(&n->gdrv);
 		pw_stream_destroy(n->stream);
 		free(n);
 		return NULL;
@@ -458,6 +666,7 @@ void reac_source_node_destroy(struct reac_source_node *n)
 		 * ensure below) immediately queues a replacement stream's connect in the
 		 * same call: the two requests must reach the daemon in the order sent. */
 		pw_stream_disconnect(n->stream);
+		reac_graph_driver_reset(&n->gdrv);
 		pw_stream_destroy(n->stream);
 	}
 	pw_properties_free(n->door_keys);
@@ -654,9 +863,9 @@ static int source_reconnect_rate(struct reac_source_node *n, int hz)
 
 	atomic_store_explicit(&n->rate_reconnecting, 1, memory_order_relaxed);
 	pw_stream_disconnect(n->stream);
-	n->rate_match = NULL;   /* a fresh connect gets a fresh (possibly different)
-	                         * SPA_IO_RateMatch area; the old pointer is stale
-	                         * until on_io_changed fires again. */
+	/* A new rate is a new ring regime: the loop starts unprimed (process() is not
+	 * running across this gap, see above). */
+	n->fill_loop = (struct reac_fill_loop){ 0 };
 
 	uint8_t fbuf[1024];
 	struct spa_pod_builder fb = SPA_POD_BUILDER_INIT(fbuf, sizeof fbuf);
@@ -756,6 +965,7 @@ int reac_source_node_ensure(struct reac_source_node **slot,
 	 * quietly disappeared — and it is set INSIDE the constructor, before the connect. */
 	*slot = reac_source_node_new(cfg->loop, cfg->ring, cfg->rx, cfg->sample_rate,
 	                             want, cfg->inst, cfg->segment, label, cfg->master_role,
-	                             cfg->pacer, cfg->clock_ref);
+	                             cfg->pacer, cfg->clock_ref, cfg->rate_match_off,
+	                             cfg->pace_trim);
 	return *slot ? 0 : -1;
 }

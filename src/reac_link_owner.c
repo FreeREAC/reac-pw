@@ -15,6 +15,7 @@
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <net/if.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -226,4 +227,120 @@ enum reac_link_owner reac_link_owner_read(const char *ifname, struct reac_link_o
 		return REAC_LINK_OWNER_UNREAD;
 	}
 	return reac_link_owner_verdict(f);
+}
+
+/* ---- the port and everything stacked on it ------------------------------------------ */
+
+#define PORT_SET_MAX 128
+
+struct port_set {
+	int idx[PORT_SET_MAX];
+	int n, over, used;
+};
+
+static int in_set(const struct port_set *s, int idx)
+{
+	for (int i = 0; i < s->n; i++)
+		if (s->idx[i] == idx)
+			return 1;
+	return 0;
+}
+
+static void set_on_link(const struct nlmsghdr *nh, void *ctx)
+{
+	struct port_set *s = ctx;
+	if (nh->nlmsg_type != RTM_NEWLINK)
+		return;
+	const struct ifinfomsg *ifi = NLMSG_DATA(nh);
+	int alen = (int)(nh->nlmsg_len - NLMSG_LENGTH(sizeof *ifi));
+	int link = 0, other_ns = 0, master = 0, veth = 0;
+	for (const struct rtattr *a = IFLA_RTA(ifi); RTA_OK(a, alen); a = RTA_NEXT(a, alen)) {
+		if (a->rta_type == IFLA_LINK && RTA_PAYLOAD(a) >= sizeof link)
+			memcpy(&link, RTA_DATA(a), sizeof link);
+		else if (a->rta_type == IFLA_LINK_NETNSID)
+			other_ns = 1;
+		else if (a->rta_type == IFLA_MASTER)
+			master = 1;
+		else if (a->rta_type == IFLA_LINKINFO) {
+			int ilen = (int)RTA_PAYLOAD(a);
+			for (const struct rtattr *i = RTA_DATA(a); RTA_OK(i, ilen); i = RTA_NEXT(i, ilen))
+				if (i->rta_type == IFLA_INFO_KIND && RTA_PAYLOAD(i) >= 4 &&
+				    memcmp(RTA_DATA(i), "veth", 4) == 0)
+					veth = 1;   /* IFLA_LINK is its PEER, not its port */
+		}
+	}
+	if (!in_set(s, ifi->ifi_index)) {
+		if (!link || other_ns || veth || !in_set(s, link))
+			return;
+		if (s->n >= PORT_SET_MAX) {
+			s->over = 1;
+			return;
+		}
+		s->idx[s->n++] = ifi->ifi_index;
+	}
+	if (master)
+		s->used = 1;
+}
+
+static void set_on_addr(const struct nlmsghdr *nh, void *ctx)
+{
+	struct port_set *s = ctx;
+	if (nh->nlmsg_type != RTM_NEWADDR)
+		return;
+	const struct ifaddrmsg *ifa = NLMSG_DATA(nh);
+	if (ifa->ifa_scope < RT_SCOPE_LINK && in_set(s, (int)ifa->ifa_index))
+		s->used = 1;
+}
+
+static void set_on_route(const struct nlmsghdr *nh, void *ctx)
+{
+	struct port_set *s = ctx;
+	for (int i = 0; i < s->n && !s->used; i++) {
+		struct reac_link_owner_facts f = { 0 };
+		struct owner_ctx c = { .idx = s->idx[i], .f = &f };
+		on_route(nh, &c);
+		s->used = f.default_routes > 0;
+	}
+}
+
+int reac_link_port_in_use(const char *ifname)
+{
+	struct port_set s = { .n = 1 };
+	s.idx[0] = ifname && ifname[0] ? (int)if_nametoindex(ifname) : 0;
+	if (!s.idx[0])
+		return -ENODEV;
+	int rc;
+	struct ifaddrmsg ifa = { .ifa_family = AF_UNSPEC };
+	struct ifinfomsg ifi = { .ifi_family = AF_UNSPEC };
+	struct rtmsg     rtm = { .rtm_family = AF_UNSPEC };
+	/* A netdev can sit on a VLAN that sits on the port, and the dump is in index order:
+	 * read again until the set stops growing. */
+	for (int before = 0; before != s.n;) {
+		before = s.n;
+		if ((rc = nl_dump(RTM_GETLINK, &ifi, sizeof ifi, set_on_link, &s)) != 0)
+			return rc;
+	}
+	if ((rc = nl_dump(RTM_GETADDR, &ifa, sizeof ifa, set_on_addr, &s)) != 0 ||
+	    (rc = nl_dump(RTM_GETROUTE, &rtm, sizeof rtm, set_on_route, &s)) != 0)
+		return rc;
+	return s.used ? 1 : s.over ? -EOVERFLOW : 0;
+}
+
+int reac_link_nm_managed(int ifindex)
+{
+	char at[64], line[256];
+	int yes = 0;
+	snprintf(at, sizeof at, "/run/NetworkManager/devices/%d", ifindex);
+	FILE *f = fopen(at, "re");
+	if (!f)
+		return 0;
+	while (!yes && fgets(line, sizeof line, f))
+		yes = strcmp(line, "managed=true\n") == 0;
+	fclose(f);
+	return yes;
+}
+
+int reac_port_keeper_running(void)
+{
+	return access("/run/reac-pw-listener", F_OK) == 0;
 }

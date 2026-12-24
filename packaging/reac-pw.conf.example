@@ -12,8 +12,8 @@
 #     CAP_NET_ADMIN, named in a refusal with the `ip link` line that would fix it);
 #   * an interface that appears or disappears while the daemon runs adds or removes its
 #     segment with no restart;
-#   * and every segment's ROLE is `auto`: a box mastering the wire is slave-joined, a desk
-#     mastering it is tapped, a silent wire is listened to and knocked on by a bounded,
+#   * and every segment's ROLE is `auto`: a master heard makes the port a LISTENER,
+#     which sends nothing ([port] below), a silent wire is listened to and knocked on by a bounded,
 #     backed-off plan (docs/KNOCK.md) and mastered once a box answers. A trunk parent stops
 #     knocking when its VLANs carry REAC and is never a segment, so a trunk NIC needs no
 #     `ignore = yes` here.
@@ -63,11 +63,47 @@
 
 # NAMING A VLAN. `[segment <parent>.<vid>]` names a VLAN IF IT EXISTS: its role and ignore
 # apply when that VID is heard on the parent and the daemon creates the sub-interface. It
-# creates NOTHING by itself (ruling 2026-09-23). A cold box that came up before the daemon
-# sends no tag, so for it the sub-interface must be in the host's network config
-# (README, "A box behind a trunk"); a box that speaks, or powers up while the daemon runs,
-# names its VLAN by itself.
+# creates NOTHING by itself (ruling 2026-09-23); a box that speaks, or powers up while the
+# daemon runs, names its VLAN by itself.
 #[segment enp131s0.14]
+
+# ============================================================================
+# [trunk <interface>] — THE TRUNK'S VLANS, DECLARED ONCE (reac-pw#99, ruling 2026-11-15).
+# ============================================================================
+# A cold box that came up before the daemon sends no tag, so nothing can find its VLAN by
+# hearing; a box on an access port never hears the trunk's untagged knock. Naming the trunk
+# and its VLAN ids, once, is the door: each `<interface>.<vid>` is minted at start (and
+# again whenever the parent appears), marked reac-pw:minted, and knocked on like any wire,
+# so the cold box hears the knock on its own VLAN and answers it. Silence does not release
+# a declared VLAN; the exit removes exactly the ones the daemon minted. The one key is
+# `vlans`, ids separated by blanks or commas, each 1..4094, none twice, at most as many as
+# the daemon serves on one trunk; a line with one bad id is refused whole, by name. A
+# console carries this list with the show and writes it through its drop-in (below); by
+# hand it goes here. `[segment <interface>.<vid>]` beside it still pins the role or
+# switches that one VLAN off (an ignored VLAN is not minted).
+#[trunk enp131s0]
+#vlans = 11 12 13 14
+
+# ============================================================================
+# [port <nic>] — ONE PHYSICAL PORT, EVERY VLAN ON IT (openmixer arbitration spec §2d).
+# ============================================================================
+# After every link-up the port listens for 3 s before anything leaves it. A foreign master
+# heard, untagged or on any VLAN, makes it a LISTENER: every segment on it is served as a
+# tap and the kernel drops every frame any program tries to send there. It stays one when
+# the master leaves and across a replug, a restart and a reboot. A master on one VLAN silences
+# that VLAN alone when another segment of the port is ours: it has a box, or is pinned `master`.
+# The one key:
+#
+#   listener = yes    a Listener always, whatever a segment's role says
+#   listener = no     released: it still listens first, then the roles decide, so `auto`
+#                     may join a master, which TRANSMITS
+#   (no section)      auto: a Listener once a master is heard
+#
+# The name is the port's own (`enp131s0`, never `enp131s0.11`). A segment pinned `slave`
+# or `box` has already been told to join, so a master heard there does not silence the port
+# unless `listener = yes` says so.
+#[port enp131s0]
+#listener = yes
 
 # ============================================================================
 # DROP-INS — ~/.config/reac-pw/reac-pw.conf.d/*.conf

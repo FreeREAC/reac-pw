@@ -8,9 +8,9 @@
  * callback pulls one quantum per channel from the shared ring (filled by the
  * RX feeder) into the port buffers — and nothing else. PipeWire's adapter on
  * each outgoing link does channel-map / format-convert / RESAMPLE. We declare
- * the node a FOLLOWER and publish our measured rate error into io_rate_match so
- * the graph's async resampler tracks the desk's true rate (Tier-A clock
- * bridge). See NATIVE-REAC-DESIGN.md Section 3.4.
+ * the node a FOLLOWER and hold the ring's fill with our own resampler
+ * (pw_stream_set_rate), so the desk-vs-graph difference is absorbed where it
+ * accumulates (Tier-A clock bridge, reac_rate_match.h, reac-pw#157).
  */
 #ifndef REAC_SOURCE_NODE_H
 #define REAC_SOURCE_NODE_H
@@ -31,6 +31,7 @@ struct reac_source_node;
  * recognition path can (re)size the node with one call without re-plumbing the
  * ring/rx/loop each time (they are process-lifetime constants). */
 struct reac_pacer;   /* reac_pacer.h — the master engine's cadence + clock discipline */
+struct reac_pace_trim;   /* reac_pace_trim.h — the master's TX ring steering that cadence */
 
 struct reac_source_node_cfg {
 	struct pw_loop   *loop;
@@ -59,10 +60,18 @@ struct reac_source_node_cfg {
 	 * to the segment's sink, which is torn down after every source rebuild. */
 	struct reac_pacer *pacer;
 	const char       *clock_ref;    /* REACPW_CLOCK_REF, forwarded verbatim */
+	/* Nonzero = REACPW_RATE_MATCH=0: the RX ring's level loop does not steer the
+	 * resampler and the ring is left to its trim. Zero (a zero-initialised cfg, and
+	 * the shipped default) holds the ring at the clock boundary (reac-pw#157). */
+	int               rate_match_off;
+	/* The segment's pace trim (reac_sink_node_pace_trim), borrowed like `pacer`: while
+	 * it is engaged the sink publishes the graph sample and this node's RX ring is held
+	 * by the pace, not the resampler (reac_pace_trim.h). NULL on a slave. */
+	const struct reac_pace_trim *pace_trim;
 };
 
 /* Create + connect the source node onto the given PipeWire loop. Reads from
- * `ring`; reads `rx->ppm_error_milli` each cycle to drive io_rate_match.
+ * `ring` and holds its fill with the resampler (reac_rate_match.h).
  * `sample_rate` is the recovered REAC rate.
  *
  * `channels` = how many output ports to expose = the box's real input width
@@ -94,7 +103,9 @@ struct reac_source_node_cfg {
  *   node from the sink's own 200 ms poll, so no timer of this node's own is
  *   needed either.
  * Returns the node or NULL. */
-/* `pacer` / `clock_ref`: the segment's clock discipline and the operator's designation,
+/* `rate_match_off`: the cfg field of the same name, taken here for the same reason.
+ * `pacer` / `clock_ref` / `pace_trim`: the segment's clock discipline, the operator's
+ * designation and the sink's pace trim,
  * taken HERE rather than assigned after the call, because the RT callback reads them and
  * pw_stream_connect can start it before a caller's next line runs. Both may be NULL. */
 /* `segment` overrides the `reac.segment` identity; NULL means it is `inst` (see the
@@ -109,7 +120,9 @@ struct reac_source_node *reac_source_node_new(struct pw_loop *loop,
                                               const char *label,
                                               int master_role,
                                               struct reac_pacer *pacer,
-                                              const char *clock_ref);
+                                              const char *clock_ref,
+                                              int rate_match_off,
+                                              const struct reac_pace_trim *pace_trim);
 
 void reac_source_node_destroy(struct reac_source_node *n);
 
@@ -135,6 +148,12 @@ void reac_source_node_publish_link(struct reac_source_node *n,
  * no address and no identity, and the sink's change guard sees nothing to re-stamp;
  * this is what tells it the new node is still blank. */
 int reac_source_node_badge_stamped(const struct reac_source_node *n);
+/* Cycles the RT callback skipped because the stream buffer had too few planes, an absent
+ * data or chunk pointer, or a plane shorter than the cycle (reac_rt_planes.h). */
+uint32_t reac_source_node_bad_buffers(const struct reac_source_node *n);
+/* Publish that count as the node property reac.health.rt-bad-buffers (main loop; stamps
+ * only when it moves). */
+void reac_source_node_publish_health(struct reac_source_node *n);
 
 /* THE JOINED BOX MASTER'S IDENTITY on this node (DESIGN.md 0.5.2). The publish_link door
  * above is the MASTER's: the sink computes those strings from its pacer's recognition and

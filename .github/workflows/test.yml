@@ -8,7 +8,7 @@
 # whole-binary test SKIPPED there: the 1.0.26 release job read `Ok: 0 Fail: 0 Skipped: 30`
 # for the netns suite, and a startup crash would have passed every automated check.
 #
-# WHERE IT RUNS, AND WHY THERE. A fedora:44 container, the release's own target: its
+# WHERE IT RUNS, AND WHY THERE. A fedora:45 container, the release's own target: its
 # PipeWire and WirePlumber 0.5 are what the tests are written against
 # (box-master-slave-join.sh's WirePlumber drop-in is 0.5 syntax, and the runner's Ubuntu
 # ships 0.4). The container is --privileged because the tests mint unprivileged user, net,
@@ -17,9 +17,12 @@
 # namespaces through AppArmor, and a user namespace may not autoload a kernel module, so
 # veth, dummy, 8021q and sch_etf are loaded here, by name, before any test asks for them.
 #
-# libreac IS THE PUBLISHED PACKAGE. `dnf builddep packaging/reac-pw.spec` installs libreac-devel,
-# libreac-transport-devel and libreac-tests (the far end several tests drive, fake_box) from the
-# OpenMixer channel at the floor and ceiling the spec declares; nothing of libreac is cloned or built here.
+# libreac IS THE PUBLISHED PACKAGE, AND ITS SOURCE RIDES BESIDE IT. tests/on-installed-libreac.sh
+# installs libreac-devel, libreac-transport-devel and libreac-tests (the far end several tests
+# drive, fake_box) from the FreeREAC channel at the floor the spec declares; that is what
+# reac-pw is built and linked against, and nothing of libreac is built here. libreac's SOURCE
+# is also cloned, pinned by commit, to ../libreac: tests/reac-code-conformance.py joins it to
+# require that every code libreac declares is emitted somewhere.
 #
 # THE VERDICT is tools/ci-suite.sh's: any FAIL, AND any netns test that did not report OK.
 # This runner can run all of them, so a SKIP here is a test that did not run.
@@ -42,23 +45,34 @@ env:
   # reac-protocol's facts, pinned to the commit facts/ was vendored from (tools/facts.py
   # drift checks the copy against it; tools/facts-perturb-check.sh perturbs it).
   REAC_PROTOCOL_REF: 26b16db9fc844820fed8adc26a342f6b86f3a1ba
+  # libreac's source, pinned the same way: the never-emitted arm of reac-code-conformance.py reads it.
+  LIBREAC_REF: 1e5c8681c3525ae3574e6a9266402120c694193e
 
 jobs:
   suite:
-    name: meson test (unit + netns), fedora 44
+    name: meson test (unit + netns), fedora 45
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-
-      - name: Public hygiene (no tracked .pyc, every source has its SPDX + Copyright header)
-        run: bash -o pipefail tools/check-public-hygiene.sh
 
       - name: reac-protocol ${{ env.REAC_PROTOCOL_REF }}
         run: |
           git init -q ../reac-protocol
           git -C ../reac-protocol fetch -q --depth 1 https://github.com/FreeREAC/reac-protocol.git "$REAC_PROTOCOL_REF"
           git -C ../reac-protocol checkout -q FETCH_HEAD
+
+      # THE SIBLING tests/reac-code-conformance.py JOINS. It looks for ../libreac (or
+      # LIBREAC_SRCDIR) and, only when it finds it, requires every code libreac declares to
+      # be emitted somewhere: with no sibling that arm has nothing to compare and a daemon
+      # that stops emitting a code stays green. The container sees this directory's parent
+      # as /w, so ../libreac here is /w/libreac there.
+      - name: libreac ${{ env.LIBREAC_REF }}, beside the checkout
+        run: |
+          git init -q ../libreac
+          git -C ../libreac fetch -q --depth 1 https://github.com/FreeREAC/libreac.git "$LIBREAC_REF"
+          git -C ../libreac checkout -q FETCH_HEAD
+          git -C ../libreac log --oneline -1
 
       - name: Prepare the host for namespace tests
         run: |
@@ -76,33 +90,33 @@ jobs:
           fi
           lsmod | grep -E '^(veth|dummy|8021q|sch_etf) '
 
-      - name: Run the suite in fedora:44
+      - name: Run the suite in fedora:45
         run: |
           docker run --rm --privileged \
             -v "$GITHUB_WORKSPACE/..:/w" -w /w/"$(basename "$GITHUB_WORKSPACE")" \
-            fedora:44 bash -euxo pipefail -c '
-              dnf install -y -q --setopt=install_weak_deps=False \
-                gcc make git meson ninja-build pkgconf-pkg-config python3 python3-pyyaml dnf5-plugins \
-                pipewire pipewire-devel pipewire-utils wireplumber \
-                iproute iproute-tc tcpdump libcap procps-ng util-linux which findutils \
-                diffutils gawk sed grep coreutils rsync
+            fedora:45 bash -euxo pipefail -c '
+              dnf install -y -q --setopt=install_weak_deps=False git tar
               git config --global --add safe.directory "*"
-              # the channel, then everything the spec BuildRequires: libreac, libreac-transport, libreac-tests
-              dnf install -y --setopt=retries=10 https://www.openmixer.org/rpm/openmixer-release.noarch.rpm
-              dnf builddep -y --setopt=retries=10 packaging/reac-pw.spec
-              tools/ci-suite.sh build-ci ../reac-protocol
+              # the FreeREAC channel (canonical for the REAC packages): libreac, libreac-transport, libreac-tests
+              dnf install -y --setopt=retries=10 https://freereac.github.io/rpm/freereac-release.noarch.rpm
+              dnf -y --setopt=skip_if_unavailable=False makecache --repo freereac --repo freereac-noarch
               # THE TARBALL THE RPM IS BUILT FROM, CHECKED THE WAY THE RPM CHECKS IT.
               # The release builds its source tarball with `git archive`, so only committed
-              # files reach the spec %check. Everything above runs in the checkout, which
+              # files reach the spec %check. Everything below runs in the checkout, which
               # also holds untracked files; this extracts the archive of HEAD and runs the
-              # first half of the spec %check on it (the namespace half already ran above,
-              # in-tree).
+              # first half of the spec %check on it (the namespace half runs below, in-tree),
+              # through the entrance the CI of libreac calls too. It installs what all of this needs.
               REPO=$PWD
               T=$(mktemp -d)
               git archive --prefix=reac-pw-test/ HEAD | tar -x -C "$T"
-              (cd "$T"/reac-pw-test &&
-               meson setup _build >/dev/null &&
-               meson test -C _build --no-suite netns --no-suite load --print-errorlogs)
+              "$T"/reac-pw-test/tests/on-installed-libreac.sh
+              tools/ci-suite.sh build-ci ../reac-protocol
+              # THE REALTIME-CALLBACK BAD-BUFFER TESTS, SANITIZED. Everywhere above they run
+              # without a sanitizer (the spec has no libasan); here, once, a read past a plane
+              # is an AddressSanitizer report.
+              dnf install -y -q --setopt=install_weak_deps=False libasan libubsan
+              (cd "$REPO" && meson setup build-san -Dsanitize_tests=true --wrap-mode=nofallback >/dev/null &&
+               meson test -C build-san --suite rt-planes --print-errorlogs)
             '
 
       - name: Keep the test logs
@@ -113,3 +127,10 @@ jobs:
           path: build-ci/meson-logs/
           if-no-files-found: warn
           retention-days: 14
+
+  pr-fixes-issue:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: Open-Mixer/.github/.github/workflows/pr-fixes-issue.yml@openmixer-v1

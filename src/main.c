@@ -58,8 +58,10 @@
 
 #include <reac/transport/reac_ring.h>
 #include <reac/transport/reac_rx.h>
+#include <reac/transport/reac_pacer.h>  /* REAC_PACER_GUARD_FLOOR_MIN/MAX, the range of REACPW_GUARD_FLOOR_FRAMES */
 #include "reac_source_node.h"
 #include "reac_sink_node.h"
+#include "reac_pace_trim.h"   /* REAC_PACE_TRIM_DEFAULT (#160) */
 #include "reac_box_row.h"      /* a box with no declared outputs has no reac-playback */
 #include <reac/transport/reac_slave.h>
 #include <reac/transport/reac_tap.h>       /* the PASSIVE role: serve what is heard, send nothing */
@@ -73,13 +75,15 @@
 #include <reac/reac_ctrl.h>        /* enum reac_headamp_param, REAC_HEADAMP_SENS_MAX */
 #include <reac/reac_link_state.h>
 #include <reac/reac_headamp_tx.h>  /* struct reac_headamp_setting */
+#include "reac_cli.h"        /* the flag/list parsers: mac, interface list, head-amp cells */
 #include "reac_box_pin.h"     /* --box MODEL[:LABEL]: the fixed-installation pin */
 #include "reac_rx_bind.h"      /* which peer the slave side's receive gate is locked to */
 #include <reac/transport/reac_conf.h>     /* the LAYERED config lookup + which layer answered */
 #include <reac/reac_envflag.h>  /* one reading of a boolean knob, for every boolean knob */
 #include <reac/transport/reac_seglock.h>    /* one master per segment, across processes */
 #include <reac/transport/reac_ifscan.h>     /* which interfaces to sniff, which are segments */
-#include "reac_declared_vlan.h"   /* the VLAN segments the operator DECLARED, minted at start */
+#include "reac_declared_vlan.h"   /* the VLAN segments the operator DECLARED: a trunk's list minted cold */
+#include "reac_port_table.h"
 #include "reac_segconf.h"         /* the ONE override file: per-segment role and ignore */
 #include "reac_roster.h"          /* every segment as one node's props (amendment §B) */
 #include "reac_roster_node.h"     /* ...and the port-less node that carries them */
@@ -94,16 +98,19 @@
 #include <reac/reac_knock.h>      /* waking a cold box on a wire nobody pinned */
 #include "reac_knock_wire.h"      /* ... with a bounded knock, never the stream (#40) */
 #include "reac_link_owner.h"      /* ... and no stream, no PHY edge, on the host's NIC (#46) */
+#include "reac_own_macs.h"        /* no address of this host is ever a rival (#8) */
 #include "reac_empty_master.h"    /* ... and a master that streams at nobody stops (#40) */
 #include <reac/reac_packet_socket.h>        /* the knock's deaf sender, through the one door */
 #include <reac/reac_tapwait.h>    /* how long an unplaced sighting holds the hunt off a wire */
 #include "reac_wake.h"       /* waking a box that DROPPED, which no frame can do */
 #include "reac_served_mark.h" /* the alias that tells the host a NIC is a REAC wire */
 #include <reac/transport/reac_carrier.h>    /* is there a cable in this interface */
+#include "reac_headamp_store.h" /* the preamp values, kept over a restart */
 #include "reac_node_recover.h" /* what to do about a node we built that is not there */
 
 #include <pipewire/pipewire.h>
 #include <reac/reac.h>
+#include "reac_io_ready.h"
 #include "reac_facts_pw.h"   /* every protocol number, from its one declaration */
 #include <reac/reac_capture.h>
 #include <sys/ioctl.h>
@@ -125,8 +132,8 @@
 
 /* THE ONE OVERRIDE (2026-09-16-segments-and-roles-are-autodetected).
  * Read once at start, before any socket, and asked about every segment thereafter. Nothing
- * else may pin a role: `REAC_ROLE` and `REAC_ROLE_<segment>` are retired in every layer,
- * because the file that carried them is GENERATED and a generated file goes stale silently
+ * else may pin a role: no environment layer carries one,
+ * because the file that carried it was GENERATED and a generated file goes stale silently
  * — on 2026-09-16 it pinned three VLAN segments `tap` a rig ago and the desk moved no
  * audio with every node up. A LIVE role change is `reac.cfg.role` on the segment's door,
  * not a re-read of this. */
@@ -154,6 +161,14 @@ static int box_master_outputs(int width, const char *tag)
 
 static struct reac_segconf g_segconf;
 
+/* EVERY PHYSICAL PORT THIS DAEMON TOUCHES, and whether it may send (reac_port_table.h). */
+static struct reac_ptab g_ports;
+
+/* THE PREAMP VALUES A CLIENT SET, for each segment, kept over a re-open and a restart of
+ * the daemon (reac_headamp_store.h). NULL under REACPW_NO_HEADAMP: a daemon told to leave
+ * the preamps alone neither uses the stored values nor writes them. */
+static struct reac_headamp_stores *g_headamp_stores;
+
 /* THE DAEMON'S OWN ROW ON THE GRAPH (spec amendment 2026-09-16 third, §B). One node, no
  * ports, every segment in its props — derived from the tables below on a 500 ms tick and
  * published as a DELTA, so a state change moves properties and never a node id. */
@@ -161,63 +176,12 @@ static struct reac_roster g_roster;
 static struct reac_roster_node *g_roster_node;
 static int g_roster_said;   /* the "on the graph" line waits for the node's real id */
 
-/* Bounded, per 2026-08-20-reac-auto-spine ("a segment
- * beyond the bound is reported, never silently ignored") — this rig needs 2;
- * 8 is headroom for a bigger trunk without inviting an unbounded array. */
-#define REAC_PW_MAX_LISTENERS 8
-
 static struct pw_main_loop *g_loop;
 
 static void on_signal(void *data, int sig)
 {
 	(void)data; (void)sig;
 	pw_main_loop_quit(g_loop);
-}
-
-/* Parse "aa:bb:cc:dd:ee:ff" into out[6]; returns 0, or -1 on malformed input. */
-static int parse_mac(const char *s, uint8_t out[6])
-{
-	unsigned b[6];
-	if (sscanf(s, "%2x:%2x:%2x:%2x:%2x:%2x",
-	           &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6)
-		return -1;
-	for (int i = 0; i < 6; i++)
-		out[i] = (uint8_t)b[i];
-	return 0;
-}
-
-/* Split `s` on commas and/or whitespace into up to `max` NUL-terminated
- * tokens, each truncated to IFNAMSIZ-1 bytes. Returns the token count (0 for
- * an empty/NULL/all-separator string). A token beyond `max` is REPORTED and
- * dropped, never silently lost (auto-spine's own bounding rule, applied here
- * to the list of interfaces/segments that names it). */
-static int split_list(const char *s, char out[][IFNAMSIZ + 1], int max)
-{
-	if (!s)
-		return 0;
-	int n = 0;
-	const char *p = s;
-	while (*p) {
-		while (*p == ',' || *p == ' ' || *p == '\t')
-			p++;
-		if (!*p)
-			break;
-		const char *start = p;
-		while (*p && *p != ',' && *p != ' ' && *p != '\t')
-			p++;
-		size_t len = (size_t)(p - start);
-		if (n >= max) {
-			fprintf(stderr, "reac-pw: too many entries in '%s' (max %d); "
-			        "'%.*s' is dropped\n", s, max, (int)len, start);
-			continue;
-		}
-		if (len > (size_t)IFNAMSIZ)
-			len = IFNAMSIZ;
-		memcpy(out[n], start, len);
-		out[n][len] = '\0';
-		n++;
-	}
-	return n;
 }
 
 /* ---- capability preflight (trunk/VLAN spec 2026-08-23, §4e) ---------------
@@ -343,6 +307,14 @@ static int uid_map_is_full_host_range(void)
  * why), used earlier by the per-listener setup below. */
 static const char *resolve_clock_ref(void);
 static void push_libreac_tunables(void);
+/* The numeric knobs, resolved and range-checked once at the door (numeric_knobs_door,
+ * below); the use sites read these. */
+static long g_knob_grant_dwell_ms;     /* 0 = unset; libreac range is (0, 600000) */
+static long g_knob_grant_dwell_s;      /* 0 = unset; libreac range is (0, 3600] */
+static int  g_knob_catchup_max_slots;  /* 0 = rate-derived default, -1 = off */
+static int  g_knob_presilence_ms;      /* 0 = start at once */
+static long g_knob_guard_floor;        /* 0 = unset: the compiled floor */
+static int knob_parse_long(const char *v, long lo, long hi, long *out);
 
 static void refuse_if_root(void)
 {
@@ -588,71 +560,6 @@ static void explain_tx_failure(const char *ifname)
 	}
 }
 
-/* Parse "CH:PARAM:VALUE" (a master-role --headamp arg, or one cell of a
- * REAC_HEADAMP conf list) into *out. CH is the WIRE channel
- * (0..REAC_HEADAMP_MAX_CH-1); PARAM is phantom|pad|sens; VALUE is 0/1 for
- * phantom|pad and the raw SENS code 0..0x37 for sens. Returns 0, or -1 if
- * malformed / out of range. */
-static int parse_headamp(const char *s, struct reac_headamp_setting *out)
-{
-	unsigned ch, val;
-	char pstr[16];
-	if (sscanf(s, "%u:%15[^:]:%u", &ch, pstr, &val) != 3)
-		return -1;
-	uint8_t param;
-	if (!strcmp(pstr, "phantom"))
-		param = REAC_HEADAMP_PHANTOM;
-	else if (!strcmp(pstr, "pad"))
-		param = REAC_HEADAMP_PAD;
-	else if (!strcmp(pstr, "sens"))
-		param = REAC_HEADAMP_SENS;
-	else
-		return -1;
-	if (ch >= REAC_HEADAMP_MAX_CH)
-		return -1;
-	if (param == REAC_HEADAMP_SENS) {
-		if (val > REAC_HEADAMP_SENS_MAX)
-			return -1;
-	} else if (val > 1) {
-		return -1;
-	}
-	out->ch = (uint8_t)ch;
-	out->param = param;
-	out->value = (uint8_t)val;
-	return 0;
-}
-
-/* Parse a REAC_HEADAMP conf VALUE: a whitespace/comma separated list of
- * CH:PARAM:VALUE cells (parse_headamp's own grammar) — one conf line
- * replacing the S-1608's 32 individual --headamp flags in a hand-run master.
- * Returns the cell count (0 for an empty list), or -1 on any malformed cell:
- * the WHOLE list is refused rather than applying a partial table silently,
- * the same honesty rule REAC_RATE's layer lookup already follows. */
-static int parse_headamp_list(const char *s, struct reac_headamp_setting *out, int max)
-{
-	int n = 0;
-	const char *p = s;
-	while (*p) {
-		while (*p == ',' || *p == ' ' || *p == '\t')
-			p++;
-		if (!*p)
-			break;
-		const char *start = p;
-		while (*p && *p != ',' && *p != ' ' && *p != '\t')
-			p++;
-		size_t len = (size_t)(p - start);
-		char cell[32];
-		if (len >= sizeof cell || n >= max)
-			return -1;
-		memcpy(cell, start, len);
-		cell[len] = '\0';
-		if (parse_headamp(cell, &out[n]) != 0)
-			return -1;
-		n++;
-	}
-	return n;
-}
-
 static void usage(const char *p)
 {
 	fprintf(stderr,
@@ -721,15 +628,15 @@ static void usage(const char *p)
 	  "    ignore = yes                     never sniffed, served or minted; NOT needed for a\n"
 	  "                                     trunk NIC or a NIC with no REAC (#40)\n"
 	  "  Naming [segment <parent>.<vid>] names that VLAN IF IT EXISTS: its role and ignore\n"
-	  "  apply when the VID is heard on the parent. It creates no netdev by itself; a cold\n"
-	  "  box that sends no tag needs its VLAN in the host's network config (README).\n"
+	  "  apply when the VID is heard on the parent. It creates no netdev by itself.\n"
+	  "    [trunk IFNAME]\n"
+	  "    vlans = 11 12 13                 the trunk's VLANs, declared once (reac-pw#99):\n"
+	  "                                     each <IFNAME>.<vid> is minted at start and knocked\n"
+	  "                                     on, so boxes that are COLD behind the switch enrol;\n"
+	  "                                     a console writes it through reac-pw.conf.d\n"
 	  "  With no such file every segment is auto, which is the shipping default.\n"
 	  "    REAC_TX=IFNAME             default: the same interface (this rig's masters\n"
 	  "                               always tx == live)\n"
-	  "    REAC_ROLE / REAC_ROLE_<segment>  RETIRED (2026-09-16). Read only to be NAMED\n"
-	  "                               at start as ignored: a role written before there\n"
-	  "                               was anything to decide against outlives the rig it\n"
-	  "                               described. Use reac-pw.conf above.\n"
 	  "    REAC_MIXER=m200|m300|m5000 default: m200\n"
 	  "    REAC_NAME=NAME             node suffix; default: the interface name (the FIRST\n"
 	  "                               --live segment defaults to bare names instead,\n"
@@ -752,6 +659,9 @@ static void usage(const char *p)
 	  "  REAC_IFACES_ALLOW_WIRELESS=ifname[,ifname...]|*  autodetect: opt a wireless\n"
 	  "                NIC INTO the scan (default: every wireless NIC excluded — Wi-Fi's\n"
 	  "                jitter has no repacer here)\n"
+	  "  REAC_IFACES_ALLOW_VIRTUAL=ifname[,ifname...]|*  autodetect: opt a bridge, veth,\n"
+	  "                tun or other virtual interface INTO the scan (default: none — a REAC\n"
+	  "                segment is a physical NIC or a VLAN on one; the test suites opt in)\n"
 	  "  REACPW_NO_ENROLL=1  master role: suppress the pre-grant ENROLL for a box whose\n"
 	  "                width is already known (no real desk sends it to an S-1608). A\n"
 	  "                RIG-TEST SWITCH, not a new default — see docs/ENV-KNOBS.md.\n"
@@ -779,12 +689,17 @@ static void usage(const char *p)
 	  REACPW_STR(REAC_PKT_RATE_96K) " fps on\n"
 	  "                the default 2500 us lead), because everything inside the lead\n"
 	  "                is repayable by construction. -1 = never repay.\n"
-	  "  REACPW_RATE_MATCH=1  master role: OPT IN to publishing io_rate_match on\n"
-	  "                the sink, so PipeWire's resampler absorbs the residual\n"
-	  "                graph/wire difference instead of the depth guard discarding\n"
-	  "                it. Default OFF: the loop's sign is verified but its\n"
-	  "                measurement phase is not, so it spends most of its\n"
-	  "                authority on a standing correction. See ENV-KNOBS.md.\n"
+	  "  REACPW_RATE_MATCH=0  opt OUT of holding the rings at the clock boundary.\n"
+	  "                Default ON: the sink's TX ring and the capture node's RX ring\n"
+	  "                each steer their own PipeWire resampler from their fill, so\n"
+	  "                the wire-vs-graph difference is absorbed continuously instead\n"
+	  "                of running a ring dry or into its guard. The applied figure is\n"
+	  "                reac.health.rate-match-ppm. See ENV-KNOBS.md.\n"
+	  "  REACPW_PACER_TRIM=0  master role: hold the TX ring with the resampler instead\n"
+	  "                of the pace. Default ON: the TX ring's level loop trims the\n"
+	  "                pacer's period, so the wire follows the graph and the audio\n"
+	  "                crosses the boundary bit-exact; the trim is\n"
+	  "                reac.health.pace-trim-ppm. Needs clock following. See ENV-KNOBS.md.\n"
 	  "  REACPW_RT_PRIO=<1..99>  SCHED_FIFO priority for the wire-clock threads\n"
 	  "                (the master pacer, the slave upstream engine). Unset = the\n"
 	  "                built-in, which sits BELOW the PipeWire graph on purpose: a\n"
@@ -985,6 +900,7 @@ static void wake_step(struct autodetect_ctx *c)
 		        "(edge %u of %u).\n",
 		        c->tag, c->ifname, (unsigned long long)o.scene_pushes, c->ifname,
 		        REAC_WAKE_DOWN_MS, c->wake.bounces, REAC_WAKE_MAX_BOUNCES);
+		reac_ptab_bounce(&g_ports, c->ifname, now);
 		if (reac_link_admin(c->ifname, 0) != 0) {
 			fprintf(stderr, "reac-pw: %sthe wake edge on '%s' was REFUSED (errno "
 			        "%d)%s — nothing was touched and the box is still silent.\n",
@@ -1026,6 +942,7 @@ static void on_autodetect_timer(void *data, uint64_t expirations)
 	struct autodetect_ctx *c = data;
 	/* Whatever the RT callback queued for us — it never prints for itself. */
 	reac_source_node_drain_log(*c->src, stderr);
+	reac_source_node_publish_health(*c->src);
 	/* BEFORE the recognition gate, and that is the whole point: the silence this
 	 * answers is a segment with NO box recognized, which is exactly the state the
 	 * early return below leaves unattended. */
@@ -1206,6 +1123,11 @@ struct listener_cfg {
 	uint8_t src_mac[6];
 	int src_mac_set;
 	int box_channels;                   /* SLAVE role: our own input width */
+	/* THE CATALOGUE ROW A SLAVE DECLARES, resolved from the width (or the model) the
+	 * operator named, once, where it is read: --box-channels and REAC_BOX_CHANNELS name a
+	 * width a captured row has or are refused, --box-model is the row itself. The pacer's
+	 * slave is handed this row and never a bare channel count. */
+	const struct reac_box_model *slave_row;
 	/* THE ROW WE PRESENT AS, when this segment is pinned `role = box`
 	 * (2026-09-17-the-daemon-can-be-a-box). NULL on every other
 	 * role. It is the ONE source for what we declare: the enrolment frames, the
@@ -1251,6 +1173,9 @@ struct listener_cfg {
 	 * value of `role` above because `enum reac_role` is the WIRE's two ends and a tap
 	 * presents neither; it rides beside it, gated by reac_role_intent_transmits. */
 	int tap;
+	/* A TAP BECAUSE THE PORT IS A LISTENER (arbitration spec §2d), not because the segment
+	 * is pinned one: re-heard when the port is no longer silent. */
+	int port_silent;
 	uint8_t rival_mac[6];
 	int rival_mac_set;
 	/* The peer the receive gate is locked to from the first frame (reac_rx_bind.h): the
@@ -1351,6 +1276,7 @@ static void listener_cfg_defaults(struct listener_cfg *c)
 	c->role = REAC_ROLE_MASTER;
 	c->mixer = reac_mixer_profile_by_name("m200");
 	c->box_channels = REAC_SLAVE_BOX_CHANNELS_DEFAULT;
+	c->slave_row = reac_cli_box_row_for_width(REAC_SLAVE_BOX_CHANNELS_DEFAULT);
 	/* A desk's downstream until the wire says otherwise: it is what every slave segment
 	 * received before a box could master one, and it is what the RX gate accepts. */
 	c->wire_channels = REAC_MAX_CHANNELS;
@@ -1456,7 +1382,7 @@ static void listener_cfg_from_conf(struct listener_cfg *c, const char *iface, in
 	/* is_first with no REAC_NAME: inst_name stays NULL (bare names). */
 
 	if (reac_conf_lookup("REAC_HEADAMP", iface, NULL, v, sizeof v) != REAC_CONF_NONE) {
-		int n = parse_headamp_list(v, c->headamps,
+		int n = reac_cli_parse_headamp_list(v, c->headamps,
 		                          (int)(sizeof c->headamps / sizeof c->headamps[0]));
 		if (n < 0)
 			fprintf(stderr, "reac-pw: [%s] ignoring malformed REAC_HEADAMP\n", iface);
@@ -1471,10 +1397,7 @@ static void listener_cfg_from_conf(struct listener_cfg *c, const char *iface, in
 	 * layered lookup as every other key, so `REAC_SRC_MAC_<segment>` answers for one
 	 * wire and a bare `REAC_SRC_MAC` is the floor. */
 	if (reac_conf_lookup("REAC_SRC_MAC", iface, NULL, v, sizeof v) != REAC_CONF_NONE) {
-		unsigned b[6];
-		if (sscanf(v, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6) {
-			for (int i = 0; i < 6; i++)
-				c->src_mac[i] = (uint8_t)b[i];
+		if (reac_cli_parse_mac(v, c->src_mac) == 0) {
 			c->src_mac_set = 1;
 		} else {
 			fprintf(stderr, "reac-pw: [%s] ignoring malformed REAC_SRC_MAC='%s' "
@@ -1487,9 +1410,8 @@ static void listener_cfg_from_conf(struct listener_cfg *c, const char *iface, in
 	 * the ROW and from nothing else). An env key that moved this number would put a
 	 * second width in the daemon: the frames keep the row's geometry and everything
 	 * sized from `box_channels` follows the env — wire and graph split, with no line
-	 * saying so. So under `role = box` the key is READ ONLY TO BE NAMED, exactly as
-	 * REAC_ROLE is (segment_say_env_role_retired): a key that stopped applying and
-	 * says nothing is indistinguishable from one that is working. */
+	 * saying so. So under `role = box` the key is READ ONLY TO BE NAMED: a key that
+	 * stopped applying and says nothing is indistinguishable from one that is working. */
 	{
 		enum reac_conf_layer bcl =
 			reac_conf_lookup("REAC_BOX_CHANNELS", iface, NULL, v, sizeof v);
@@ -1502,11 +1424,14 @@ static void listener_cfg_from_conf(struct listener_cfg *c, const char *iface, in
 			        c->box_model ? c->box_model->in_ch : 0,
 			        c->box_model ? c->box_model->out_ch : 0);
 		} else if (bcl != REAC_CONF_NONE) {
-			int n = atoi(v);
+			int n;
+			if (reac_cli_parse_int(v, &n) != 0)
+				n = 0;   /* not a number: refused below */
 			if (n >= REAC_BOX_MIN_CHANNELS && n <= REAC_BOX_MAX_CHANNELS &&
-			    n % REAC_BRAID_PAIR_CHANNELS == 0)
+			    n % REAC_BRAID_PAIR_CHANNELS == 0 && reac_cli_box_row_for_width(n)) {
 				c->box_channels = n;
-			else
+				c->slave_row = reac_cli_box_row_for_width(n);
+			} else
 				fprintf(stderr, "reac-pw: [%s] ignoring invalid "
 				        "REAC_BOX_CHANNELS='%s'\n", iface, v);
 		}
@@ -1527,7 +1452,9 @@ static int listener_resolve_rate(const struct listener_cfg *c, enum reac_conf_la
 	const char *seg = (c->rxcfg.kind == REAC_RX_LIVE) ? c->rxcfg.source : NULL;
 	enum reac_conf_layer got = reac_conf_lookup("REAC_RATE", seg, NULL, v, sizeof v);
 	if (got != REAC_CONF_NONE) {
-		int r = atoi(v);
+		int r;
+		if (reac_cli_parse_int(v, &r) != 0)
+			r = 0;   /* not a number: refused below */
 		if (reac_rate_is_closed(r)) {
 			*out_layer = got;
 			return r;
@@ -1823,6 +1750,8 @@ static int listener_open_tap(struct listener *L, struct pw_loop *loop)
 			 * handshake it never runs. */
 			.master_role = 0,
 			.clock_ref = NULL,
+			/* The ring the tap reads is held like any other (reac-pw#157). */
+			.rate_match_off = !reac_conf_flag("REACPW_RATE_MATCH", REAC_RATE_MATCH_DEFAULT),
 		};
 		if (reac_source_node_ensure(&L->tap_src[i], &L->tap_src_cfg[i],
 		                            (int)st->channels, NULL) != 0) {
@@ -1873,10 +1802,18 @@ static unsigned link_speed_mbit(const char *ifname)
 	char declared[32];
 	if (reac_knobs_resolve_port("REACPW_LINK_MBIT", dev, declared, sizeof declared)
 	    != REAC_CONF_NONE) {
-		long d = strtol(declared, NULL, 10);
-		/* Out of range is UNKNOWN, which never refuses — never a silent clamp to
-		 * some plausible-looking rate. */
-		return (d > 0 && d <= 1000000) ? (unsigned)d : 0;
+		long d = 0;
+		/* Out of range, or not a whole number, is UNKNOWN, which never refuses — never
+		 * a silent clamp to some plausible-looking rate. The host-wide form is refused
+		 * at start (numeric_knobs_door); a per-port key is only known here, so it is
+		 * said here. */
+		if (knob_parse_long(declared, 1, 1000000, &d) != 0) {
+			fprintf(stderr, "reac-pw: REACPW_LINK_MBIT='%s' for %s ignored: want a whole "
+			        "number of Mbit/s from 1 to 1000000; the link speed is treated as "
+			        "unknown\n", declared, dev);
+			return 0;
+		}
+		return (unsigned)d;
 	}
 	snprintf(path, sizeof path, "/sys/class/net/%s/speed", dev);
 	FILE *f = fopen(path, "r");
@@ -1981,6 +1918,19 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 	reac_seglock_init(&L->seglock);
 	L->ad_timer = NULL;
 
+	/* `listener = yes` IS THE OPERATOR'S WORD ABOUT THE PORT, and it outranks a role asked
+	 * for on the command line too. */
+	if (!c->tap && !c->door_only && c->rxcfg.kind == REAC_RX_LIVE && c->rxcfg.source) {
+		char port[IFNAMSIZ];
+		link_port_of(c->rxcfg.source, port, sizeof port);
+		if (reac_segconf_port_setting(&g_segconf, port) == REAC_PORT_LISTENER) {
+			fprintf(stderr, "reac-pw: %s%s [port %s] listener = yes: this port sends "
+			        "nothing, so no role that transmits is opened on it\n", c->tag,
+			        REAC_SEGCONF_FILE, port);
+			return -1;
+		}
+	}
+
 	/* THE PASSIVE ROLE TAKES NONE OF THE PATH BELOW. Every line after this point
 	 * opens a socket, claims a lock or starts an engine, and a tap does none of the
 	 * three — so it branches here rather than threading an `if (!tap)` through the
@@ -2069,6 +2019,9 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 		 * door takes the slave shape, which is also what stamps reac.segment on this
 		 * node and makes it the segment's one doorway (reac_segment_ident.h). */
 		.master_role = (c->role == REAC_ROLE_MASTER && !c->door_only),
+		/* The RX ring's level loop (reac-pw#157), the same knob and default as the
+		 * sink's below. */
+		.rate_match_off = !reac_conf_flag("REACPW_RATE_MATCH", REAC_RATE_MATCH_DEFAULT),
 		/* .pacer is filled once the sink exists, below: this node publishes the
 		 * graph-clock sample too, because it is the node a console actually links
 		 * and therefore often the only one the graph drives. */
@@ -2146,13 +2099,19 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 		 * and reac_source_node.c copies its own besides (matching
 		 * reac_sink_node.c's existing n->clock_ref[64] pattern) — the last
 		 * env-only knob exception in g_reac_knobs is gone. */
-		char v_catchup[16];
 		int clock_follow = reac_conf_flag("REACPW_CLOCK_FOLLOW", REAC_CLOCK_FOLLOW_DEFAULT);
 		const char *clock_ref = resolve_clock_ref();
-		int catchup_max_slots =
-		    reac_conf_lookup("REACPW_CATCHUP_MAX_SLOTS", NULL, NULL, v_catchup,
-		                     sizeof v_catchup) != REAC_CONF_NONE ? atoi(v_catchup) : 0;
-		int rate_match_off = reac_conf_flag("REACPW_RATE_MATCH", 0) ? 0 : -1;
+		int catchup_max_slots = g_knob_catchup_max_slots;   /* checked at the door */
+		int rate_match_off = reac_conf_flag("REACPW_RATE_MATCH", REAC_RATE_MATCH_DEFAULT)
+		                     ? 0 : -1;
+		/* THE BOX RECEIVES THE SCENE IT HAD. The values a client set on each box are with
+		 * the pacer before the first establishment, so a restart changes nothing at the
+		 * preamps of a box that was here, and another box is sent none of them. Asked for
+		 * HERE and nowhere else: only a master commands them. */
+		struct reac_headamp_store *ha_store =
+			reac_headamp_stores_get(g_headamp_stores, c->tx_if);
+		struct reac_headamp_bank ha;
+		reac_headamp_store_start(ha_store, c->headamps, c->n_headamps, &ha);
 		struct reac_sink_cfg scfg = { .ifname = c->tx_if,
 		                              /* The graph filter is DEFERRED until a box is
 		                               * recognized (reac_sink_node_new leaves it at 0
@@ -2164,10 +2123,10 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 		                              /* THE FAMILY, as configured. It does NOT come from the
 	                               * rate: the two are independent settings and each is
 	                               * obeyed as given (see reac_master.h). */
-	                              .console_field = c->mixer->console_field,
+	                              .pace_code = c->mixer->pace_code,
 		                              .inst = c->inst_name, .label = NULL,
-		                              .headamps = c->n_headamps ? c->headamps : NULL,
-		                              .n_headamps = c->n_headamps,
+		                              .headamps = &ha,
+		                              .headamp_store = ha_store,
 		                              /* #75: the discipline is the DEFAULT since 0.5.0.
 		                               * REACPW_CLOCK_FOLLOW=0 opts out and gets
 		                               * the free-run, which is then REPORTED rather than
@@ -2183,11 +2142,17 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 		                              /* Slot-debt budget. Unset -> the measured
 		                               * default; see reac_pacer.h. */
 		                              .catchup_max_slots = catchup_max_slots,
-		                              /* RATE MATCHING SHIPS OFF. OPT IN WITH
-		                               * REACPW_RATE_MATCH=1. See reac_pacer.h's
-		                               * cfg.rate_match_off for the full measurement —
-		                               * unchanged by this refactor. */
+		                              /* RATE MATCHING SHIPS ON (reac-pw#157): both
+		                               * rings are held at the clock boundary by
+		                               * their level loops (reac_rate_match.h).
+		                               * REACPW_RATE_MATCH=0 opts out. */
 		                              .rate_match_off = rate_match_off,
+		                              /* THE MASTER HOLDS ITS TX RING WITH ITS OWN PACE
+		                               * (reac_pace_trim.h, reac-pw#160), so the audio
+		                               * crosses the boundary bit-exact.
+		                               * REACPW_PACER_TRIM=0 keeps the resampler. */
+		                              .pace_trim_off = !reac_conf_flag("REACPW_PACER_TRIM",
+		                                                               REAC_PACE_TRIM_DEFAULT),
 		                              /* #40: the box's answer to the knock, for this
 		                               * master to hear before its pacer runs. */
 		                              .knock_answer = c->n_knock_answer ? c->knock_answer : NULL,
@@ -2294,6 +2259,10 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 		        "event-driven establishment: probing until the box's "
 		        "cold-connect (cdea 04 03) arrives; FSM/RX transcript on "
 		        "stderr\n", c->tag, c->mixer->display, c->tx_if);
+		if (ha.n)
+			fprintf(stderr, "reac-pw: %shead-amp values are stored for %d box%s: each box "
+			        "is sent its own, and any other box none of them\n",
+			        c->tag, ha.n, ha.n == 1 ? "" : "es");
 		if (c->n_headamps) {
 			/* Say which of the two policies is actually running. An operator
 			 * reading "armed" cannot otherwise tell whether the wire will refresh
@@ -2391,7 +2360,7 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 		 * anything else is the ruling's 40-ch mixer frame. Read here because main
 		 * owns the environment. Layered (reac_conf_lookup) so each can also be set
 		 * in reac-pw.env, and announced at start like every other knob (§1). */
-		char v_frame[16], v_burst[16], v_fill[16], v_presil[16];
+		char v_frame[16], v_burst[16], v_fill[16];
 		int box_master_frame_box =
 		    reac_conf_lookup("REACPW_BOX_MASTER_FRAME", NULL, NULL, v_frame, sizeof v_frame)
 		        != REAC_CONF_NONE && strcmp(v_frame, "box") == 0;
@@ -2401,14 +2370,13 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 		int box_master_fill_noise =
 		    reac_conf_lookup("REACPW_BOX_MASTER_FILL", NULL, NULL, v_fill, sizeof v_fill)
 		        != REAC_CONF_NONE && strcmp(v_fill, "noise") == 0;
-		int box_master_presilence_ms =
-		    reac_conf_lookup("REACPW_BOX_MASTER_PRESILENCE_MS", NULL, NULL, v_presil,
-		                     sizeof v_presil) != REAC_CONF_NONE ? atoi(v_presil) : 0;
+		int box_master_presilence_ms = g_knob_presilence_ms;   /* checked at the door */
 		struct reac_slave_cfg slcfg = { .ifname = c->tx_if,
-		                                /* THE ROW WE DECLARE (box role); NULL on every
-		                                 * other slave, where the width keys the
-		                                 * captured matrix as it always has. */
-		                                .model = c->box_model,
+		                                /* THE ROW WE DECLARE: the box role's, else the
+		                                 * one the operator's width or model named. A box
+		                                 * on M sends its own widths and no row. */
+		                                .model = c->join_box_master ? c->box_model
+		                                         : c->box_model ? c->box_model : c->slave_row,
 		                                .box_channels = up_ch,
 		                                .sample_rate = L->rx.sample_rate,
 		                                .src_mac = box_mac,
@@ -2464,11 +2432,12 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 						.channels = sink_ch,
 						.sample_rate = L->rx.sample_rate,
 						.src_mac = box_mac,
-						.console_field = c->mixer->console_field,
+						.pace_code = c->mixer->pace_code,
 						.inst = c->inst_name,
 						.label = bm ? bm->display : NULL,
 						.rate_match_off = -1,
-						.upstream_ring = &L->tx_ring };
+						.upstream_ring = &L->tx_ring,
+						.upstream_quantum = &L->slave.graph_quantum };
 					L->sink = reac_sink_node_new(loop, &L->tx_ring, &ucfg);
 					/* ONE TEXT FOR BOTH CALLERS. What reac-playback carries is
 					 * the upstream we send — the box master's outputs on a join,
@@ -2510,6 +2479,9 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 		/* Before any source node is built (the deferred autodetect path builds them
 		 * from this same cfg), so every rebuild carries the clock door. */
 		L->src_cfg.pacer = reac_sink_node_pacer(L->sink);
+		reac_pacer_launch_queue_bypass(L->src_cfg.pacer,
+		                               reac_ptab_may_pass_queue(&g_ports, L->cfg.tx_if));
+		L->src_cfg.pace_trim = reac_sink_node_pace_trim(L->sink);
 		L->src_cfg.clock_ref = resolve_clock_ref();
 	}
 	/* The master node publishes reac.cfg.role.state off the SEGMENT's record, so
@@ -2810,6 +2782,7 @@ struct sniffer {
 	struct reac_capture cap;
 	struct spa_source *io;
 	uint8_t mac[6];             /* the NIC's own address: our echo, if any, is not a sighting */
+	int own_said;               /* "our own frames heard" said once on this interface */
 	unsigned long frames;       /* 0x8819 frames read, whether or not they classified */
 	/* WHICH END OF THE PAIRING THIS SEGMENT WILL TAKE (reac_hunt.h). The sniffer is
 	 * where the evidence arrives, so the hunt lives here and dies with it: a segment
@@ -2840,6 +2813,7 @@ struct sniffer {
 	 * LINK like any other pin (the door ruling), and a tap's wire is NEVER driven —
 	 * the masterless licence below must not be armed on a mirror port. */
 	int tap_pinned;
+	int port_silent;            /* and it is one because its port is a Listener (§2d) */
 	int tap_served;             /* the serve was queued once; not queued again */
 	/* EVERY WIRE WE TOOK AND NOBODY PINNED KEEPS ITS SNIFFER (0.5.4, reac_watch.h).
 	 * The wire is ours only while nobody else claims it, so it goes on being
@@ -2916,12 +2890,22 @@ struct topo_tap {
  * renegotiation and a switch port coming out of listening state. */
 #define REACPW_TRUNK_RECLASSIFY_NS REAC_HUNT_WINDOW_NS
 
-/* One declared segment: a name the operator wrote, reported at start. It mints nothing
- * (2026-09-23); the role/ignore it pins are read by name from g_segconf when the VID is
- * heard and minted by the heard table like any other. */
+/* One declared segment. TWO KINDS share the table (reac_declared_vlan.h):
+ *   - a `[segment <parent>.<vid>]` name: reported at start, minted only when its VID is
+ *     heard (2026-09-23); the role/ignore it pins are read by name from g_segconf when the
+ *     heard table mints it like any other;
+ *   - a VLAN of a `[trunk <parent>]` list (reac-pw#99): COLD, minted now and whenever its
+ *     parent appears or its netdev goes, knocked on like any wire. `cold` says which, and
+ *     the fields after it are the daemon's whole contract with that netdev: what we created
+ *     we remove at exit, what we adopted we leave. */
 struct declared_seg {
 	struct reac_declared_vlan d;
 	char name[IFNAMSIZ];        /* `<parent>.<vid>`, resolved once */
+	int  cold;                  /* declared on its trunk: minted cold, not when heard */
+	int  present;               /* cold: the netdev is there and up */
+	int  minted;                /* cold: WE created it, so the exit takes it away */
+	int  said_waiting;          /* cold: "its parent is not here yet", printed once */
+	int  said_failed;           /* cold: and so is the refusal, until it next succeeds */
 };
 
 /* THE WAKE LADDER OF A WIRE THAT IS BEING KNOCKED ON (#40, reac_wake.h). A box that has
@@ -2958,17 +2942,45 @@ struct hearing {
 	uint64_t carry_pushes;      /* the knock's whole transfers when it was answered (#58) */
 	struct knock_ladder ladder[REAC_IFSCAN_MAX];
 	unsigned ladder_polls;      /* the ladder is stepped once a second, every 5th poll */
-	/* THE DECLARED SEGMENTS (reac_declared_vlan.h): the names the operator wrote, for the
-	 * start-up report. Their netdevs are the heard table's — minted when the VID is heard,
-	 * released when it is silent — since 2026-09-23. */
+	/* THE DECLARED SEGMENTS (reac_declared_vlan.h). A trunk's declared VLANs (cold,
+	 * reac-pw#99) are minted by declared_ensure, once a second and on every link event, and
+	 * their lifetime is the daemon's: a separate ledger from reac_topo's on purpose, since
+	 * that one releases a VID silent for 30 s and silence is a cold VLAN's STARTING
+	 * condition. A `[segment <parent>.<vid>]` name is the heard table's — minted when the
+	 * VID is heard, released when it is silent — since 2026-09-23. */
 	struct declared_seg decl[REAC_DECLARED_VLAN_MAX];
 	int n_decl;
+	int n_cold;                 /* of which declared on a trunk */
+	unsigned decl_polls;        /* declared_ensure runs once a second, every 5th poll */
+	int decl_recheck;           /* a link event arrived: look at the parents now */
 	/* THE INTERFACES MARKED `reac-pw:served` (reac_served_mark.h), so a clean exit
 	 * takes away exactly those marks. */
 	struct reac_served_marks marks;
 };
 
 static struct hearing g_hear;
+static struct reac_own_macs g_own_macs;
+
+/* The addresses this host sends from: every NIC's, and every REAC_SRC_MAC in force. Without
+ * the second a mirrored copy of our own stream would read as somebody else's master. */
+static void own_macs_read(void)
+{
+	reac_own_macs_read(&g_own_macs, NULL);
+	for (int i = -1; i < REAC_IFSCAN_MAX; i++) {
+		char v[64];
+		unsigned b[6];
+		const char *name = i < 0 ? "" : g_hear.scan.ifs[i].name;
+		if ((i >= 0 && !name[0]) || g_own_macs.n >= REAC_OWN_MACS_MAX ||
+		    reac_conf_lookup("REAC_SRC_MAC", name, NULL, v, sizeof v) == REAC_CONF_NONE ||
+		    sscanf(v, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6)
+			continue;
+		uint8_t m[6];
+		for (int k = 0; k < 6; k++)
+			m[k] = (uint8_t)b[k];
+		if (!reac_own_macs_has(&g_own_macs, m))
+			memcpy(g_own_macs.mac[g_own_macs.n++], m, 6);
+	}
+}
 
 
 /* Counted from the RUNNING engines, never from the roster: a segment that is configured
@@ -3220,6 +3232,8 @@ static void on_knock_timer(void *data, uint64_t expirations)
 
 static void knock_start(struct sniffer *sn)
 {
+	if (!reac_ptab_may_send(&g_ports, sn->name))
+		return;
 	if (!sn->knock_tx_open) {
 		/* PROTOCOL 0, BOUND TO THIS NIC: it hears nothing, so it can never answer its own
 		 * knock, and it queues nothing from any other interface (libreac
@@ -3278,6 +3292,15 @@ static void sniffer_drain(struct sniffer *sn)
 		if (n <= 0)
 			break;
 		sn->frames++;
+		/* A MIRRORED PORT HANDS US OUR OWN MASTER FRAMES from another interface of this
+		 * host (#8): not a sighting, and never a rival. */
+		enum reac_own_echo echo = reac_own_echo_screen(&g_own_macs, &sn->own_said, frame, (size_t)n);
+		if (echo != REAC_OWN_ECHO_NONE) {
+			if (echo == REAC_OWN_ECHO_FIRST)
+				fprintf(stderr, "reac-pw: [%s] our own frames heard on %s (mirrored port or "
+				        "loop)\n", sn->name, sn->name);
+			continue;
+		}
 		/* EVERY frame in the batch is offered, not just the first that classifies.
 		 * One frame says REAC is here; WHO is here takes several — a desk's cfea
 		 * announce comes once a second between thousands of FILLER frames, and it is
@@ -3356,11 +3379,11 @@ static void sniffer_drain(struct sniffer *sn)
 	}
 }
 
-/* A sniffer's socket is readable. */
+/* A sniffer's socket is readable, or has an error to read (reac_io_ready.h). */
 static void on_sniff_io(void *data, int fd, uint32_t mask)
 {
 	(void)fd;
-	if (!(mask & SPA_IO_IN))
+	if (!reac_io_ready(mask))
 		return;
 	sniffer_drain(data);
 }
@@ -3432,23 +3455,6 @@ static const char *segment_role_source(const char *iface)
 	               ? REAC_SEGCONF_FILE : "autodetected";
 }
 
-/* A `REAC_ROLE` KEY THAT IS STILL ON DISK IS NAMED, ONCE, AND NOT OBEYED. A key that
- * stopped applying and says nothing is indistinguishable from one that is working, which
- * is the same class of silence the whole spec is about — one level down. */
-static void segment_say_env_role_retired(const char *iface)
-{
-	char v[256];
-	enum reac_conf_layer layer = reac_conf_lookup("REAC_ROLE", iface, NULL, v, sizeof v);
-	if (layer == REAC_CONF_NONE)
-		return;
-	fprintf(stderr, "reac-pw: [%s] REAC_ROLE%s%s='%s' in %s is IGNORED: a segment's role "
-	        "is autodetected, and the one thing that overrides it is %s "
-	        "[segment %s] role= (spec 2026-09-16)\n",
-	        iface, layer == REAC_CONF_SEGMENT ? "_" : "",
-	        layer == REAC_CONF_SEGMENT ? iface : "", v, reac_conf_layer_name(layer),
-	        REAC_SEGCONF_FILE, iface);
-}
-
 /* IS THIS SEGMENT PINNED `tap`? The question segment_role_pin above cannot answer,
  * because `tap` deliberately pins no WIRE role — there is no end of the pairing to pin.
  * It is still a PIN, the operator answered for this wire, and since the Q5 ruling a pin
@@ -3508,6 +3514,7 @@ static int sniffer_open_ex(struct hearing *h, const char *name, int announce)
 		return -1;
 	}
 	reac_capture_set_nonblock(&sn->cap, 1);
+	own_macs_read();
 	struct ifreq ifr;
 	memset(&ifr, 0, sizeof ifr);
 	snprintf(ifr.ifr_name, IFNAMSIZ, "%s", name);
@@ -3516,10 +3523,12 @@ static int sniffer_open_ex(struct hearing *h, const char *name, int announce)
 	uint64_t now = monotonic_ns();
 	reac_hunt_init(&sn->hunt, sn->mac, now);
 	enum reac_role pin;
-	int pinned = segment_role_pin(name, &pin);
+	/* A SEGMENT ON A LISTENER PORT HAS NO ROLE TO PIN: it is a tap whatever the file says. */
+	sn->port_silent = reac_ptab_silent(&g_ports, name);
+	int pinned = !sn->port_silent && segment_role_pin(name, &pin);
 	if (pinned)
 		reac_hunt_pin(&sn->hunt, pin);
-	sn->tap_pinned = segment_tap_pin(name);
+	sn->tap_pinned = sn->port_silent || segment_tap_pin(name);
 	snprintf(sn->name, IFNAMSIZ, "%s", name);
 	sn->io = pw_loop_add_io(h->loop, sn->cap.fd, SPA_IO_IN, false, on_sniff_io, sn);
 	if (!sn->io) {
@@ -3560,7 +3569,10 @@ static int sniffer_open_ex(struct hearing *h, const char *name, int announce)
 	 * effect cannot be read back is one nobody can debug. `(autodetected)` is the
 	 * ordinary case and says so; the file is named when it answered. */
 	const char *src = segment_role_source(name);
-	if (sn->tap_pinned)
+	if (sn->port_silent)
+		fprintf(stderr, "reac-pw: [%s] listening — its port is a Listener: serving what is "
+		        "heard and sending nothing\n", name);
+	else if (sn->tap_pinned)
 		fprintf(stderr, "reac-pw: [%s] listening — role tap (%s): serving what is heard "
 		        "on link and transmitting NOTHING: no announce, no join, no grant, "
 		        "no seglock\n", name, src);
@@ -3573,7 +3585,6 @@ static int sniffer_open_ex(struct hearing *h, const char *name, int announce)
 	else
 		fprintf(stderr, "reac-pw: [%s] listening — role auto (autodetected): the wire "
 		        "decides\n", name);
-	segment_say_env_role_retired(name);
 	return 0;
 }
 
@@ -3659,6 +3670,14 @@ static void hearing_serve(struct hearing *h, const char *name, const struct reac
 	 * present"; a tap presents none, so a refusal or a box-master join — both of
 	 * which are decisions about what WE do on the wire — describe a segment this one
 	 * is not. What it heard is re-read by reac_tap itself, off the same frames. */
+	/* A MASTER THE HUNT RECOGNISED FIRST. The port's own ear is a second reader of the same
+	 * wire and may be a poll behind: the port's rule is applied before anything joins. */
+	if (hunt && hunt->arb.state == REAC_SEGMENT_FOREIGN && hunt->arb.have_mac)
+		reac_ptab_heard(&g_ports, name, hunt->arb.mac, hunt->arb.rival);
+	if (reac_ptab_silent(&g_ports, name)) {
+		L->cfg.tap = 1;
+		L->cfg.port_silent = 1;
+	}
 	/* A DESK ON THE WIRE IS DEFERRED TO (courtship ruling 2026-09-14, option C). The
 	 * segment becomes a TAP here rather than a courting slave — the predicate is the one
 	 * the hunt's journal line already read, so the sentence and the act agree. */
@@ -3757,6 +3776,12 @@ static void hearing_serve(struct hearing *h, const char *name, const struct reac
 		        name, h->n_carry, h->n_carry == 1 ? "" : "s",
 		        (unsigned long long)h->carry_pushes, h->carry_pushes == 1 ? "" : "s");
 	}
+	/* THE LAST QUESTION BEFORE A SOCKET THAT SENDS: may this port send now? */
+	if (!L->cfg.tap && !L->cfg.door_only && !reac_ptab_may_send(&g_ports, name)) {
+		memset(L, 0, sizeof *L);
+		reac_ifscan_serve_failed(&h->scan, name, monotonic_ns());
+		return;
+	}
 	reac_role_swap_init(&L->role_swap, L->cfg.role);
 	/* listener_open cleans up after its own refusal (its contract); a feeder
 	 * that will not start leaves an opened listener to close, as in main(). */
@@ -3786,8 +3811,10 @@ static void hearing_serve(struct hearing *h, const char *name, const struct reac
 	/* A SEGMENT IS A REAC WIRE, AND THE HOST IS TOLD SO ON THE INTERFACE ITSELF: the
 	 * packaged root service turns the mark into NetworkManager's unmanaged-devices, so
 	 * nothing re-addresses this link every time the wake ladder bounces it. A vacant
-	 * door has heard nothing and runs nothing, so it says nothing about the wire. */
-	if (!L->cfg.door_vacant)
+	 * door has heard nothing and runs nothing, so it says nothing about the wire. The
+	 * machine's own network port, left open though it is a Listener, stays the host's:
+	 * the mark would take the machine's network down (arbitration spec §2d). */
+	if (!L->cfg.door_vacant && !reac_ptab_hosts_own(&g_ports, name))
 		reac_served_mark(&h->marks, name);
 	if (L->cfg.door_vacant)
 		/* NOT "segment up" either: nothing is running here and nothing was refused.
@@ -4020,7 +4047,7 @@ static void on_topo_io(void *data, int fd, uint32_t mask)
 {
 	struct topo_tap *tp = data;
 	(void)fd;  /* the tap reads through its own handle; the loop only wakes us */
-	if (!(mask & SPA_IO_IN))
+	if (!reac_io_ready(mask))
 		return;
 	uint64_t now = monotonic_ns();
 	for (int i = 0; i < 256; i++) {
@@ -4225,28 +4252,133 @@ static void topo_forget_iface(struct hearing *h, const char *name, uint64_t now)
 
 /* ---- THE DECLARED SEGMENTS ------------------------------------------------ *
  *
- * A DECLARATION MINTS NOTHING (operator ruling 2026-09-23, segments spec amendment of that
- * date: "we don't carry any VLANs if we don't detect VLANs"). `[segment <parent>.<vid>]` is
- * a statement about a VLAN IF IT EXISTS: its role and ignore apply the moment that VID is
+ * TWO SENTENCES, TWO RULES.
+ *
+ * `[trunk <parent>]` / `vlans = ...` (reac-pw#99, owner ruling 2026-11-15): THE TRUNK'S
+ * VLANS, DECLARED ONCE, ARE MINTED COLD. A trunk parent finds its VLANs by hearing tagged
+ * frames, and on a cold start there are none: a cold box says nothing until a master
+ * speaks, a box on an access port never hears the parent's untagged knock, so with every
+ * box cold no VLAN is ever found and nothing enrols, with no error anywhere (the 82599
+ * bench). The list is the operator naming the trunk and its ids on purpose — a console
+ * setting carried with the show, written through the drop-in — and each `<parent>.<vid>`
+ * is minted at start, again whenever the parent appears or the netdev goes, and knocked on
+ * like any wire (reac_knock_wire: bounded, backed off, never streamed at). The parent may
+ * not be there yet and that is ordinary: the daemon can start before NetworkManager has
+ * brought the trunk up, so "no such parent" is said once and retried, never failed.
+ *
+ * `[segment <parent>.<vid>]` MINTS NOTHING (operator ruling 2026-09-23, segments spec
+ * amendment of that date: "we don't carry any VLANs if we don't detect VLANs"). It is a
+ * statement about a VLAN IF IT EXISTS: its role and ignore apply the moment that VID is
  * heard on the parent and topo_ensure() below mints it by the same rule as any other tag.
- * Until 2026-09-23 the table was minted at start and whenever the parent appeared — the
- * cold-boot reasoning of 2026-09-15 (a slave says nothing until a master speaks) — and the
- * desk paid for it every boot: three VLANs minted on a parent that hears no tag, three
- * vacant tap doors, three roster rows, re-created after every drop of the parent
- * (reac-pw-boot-2026-09-23 lines 15-47, 101-131). The 2026-09-22
- * rule hears a VID from ANY tagged frame, so a cold trunk names its VLANs by itself; what
- * is left of "declared" is the report below and the role/ignore the file pins. */
+ * Until 2026-09-23 that table was minted at start — the cold-boot reasoning of 2026-09-15,
+ * from names a role projection left behind — and the desk paid for it every boot: three
+ * VLANs minted on a parent that hears no tag, three vacant tap doors, three roster rows,
+ * re-created after every drop of the parent (reac-pw-boot-2026-09-23 lines 15-47,
+ * 101-131). That is why the cold door is a sentence of its own, naming the trunk, and not
+ * a [segment] section read as one again. */
+static int declared_find(struct hearing *h, const char *parent, uint16_t vid)
+{
+	for (int i = 0; i < h->n_decl; i++)
+		if (h->decl[i].d.vid == vid && strcmp(h->decl[i].d.parent, parent) == 0)
+			return i;
+	return -1;
+}
+
+/* One cold VLAN: adopt what is there, create what is not, say which, and never fail deaf. */
+static void declared_ensure_one(struct declared_seg *ds, int *said_parent)
+{
+	if (ds->present)
+		return;
+	/* THE PARENT FIRST. A VLAN can be created over a parent that is DOWN — it only has
+	 * to EXIST — which is exactly why this does not wait for carrier: a trunk whose
+	 * switch port comes up a minute later must not cost the rig a minute of silence. */
+	if (!if_nametoindex(ds->d.parent)) {
+		if (!ds->said_waiting && !*said_parent) {
+			fprintf(stderr, "reac-pw: [%s] declared trunk %s is not on this host yet — "
+			        "its VLANs are minted the moment it appears\n",
+			        ds->d.parent, ds->d.parent);
+			*said_parent = 1;
+		}
+		ds->said_waiting = 1;
+		return;
+	}
+	int ours = 0;
+	int present = reac_vlan_query(ds->name, &ours);
+	if (present == 1) {
+		if (reac_vlan_up(ds->name) != 0) {
+			if (!ds->said_failed) {
+				fprintf(stderr, "reac-pw: [%s] declared on trunk %s and present, and "
+				        "cannot be brought up: %s — the VLAN stays dead\n",
+				        ds->name, ds->d.parent, strerror(errno));
+				ds->said_failed = 1;
+			}
+			return;
+		}
+		ds->present = 1;
+		ds->minted  = ours;   /* a leaked mint is re-owned, never left to accumulate */
+		ds->said_failed = 0;
+		ds->said_waiting = 0;
+		fprintf(stderr, "reac-pw: [%s] declared on trunk %s: %s — up and serving\n",
+		        ds->name, ds->d.parent,
+		        ours ? "re-owned, it carries our mint alias from a previous run"
+		             : "adopted, the host made it and it survives us");
+		return;
+	}
+	if (present == 0 && reac_vlan_create(ds->d.parent, ds->d.vid) == 0) {
+		ds->present = 1;
+		ds->minted  = 1;
+		ds->said_failed = 0;
+		ds->said_waiting = 0;
+		fprintf(stderr, "reac-pw: [%s] declared on trunk %s: created (marked %s) — it "
+		        "goes when we do, and it is knocked on like any wire\n",
+		        ds->name, ds->d.parent, REAC_VLAN_ALIAS);
+		return;
+	}
+	/* REPORT, NEVER FAIL DEAF (§4e), and name the one command that fixes it. */
+	if (!ds->said_failed) {
+		int e = errno;
+		fprintf(stderr, "reac-pw: [%s] is declared on trunk %s and cannot be created (%s)%s "
+		        "— this VLAN is dead until it is. Either grant the capability, or:\n"
+		        "         ip link add link %s name %s type vlan id %u && ip link set %s up\n",
+		        ds->name, ds->d.parent, strerror(e),
+		        e == EPERM ? " — CAP_NET_ADMIN is missing" : "",
+		        ds->d.parent, ds->name, (unsigned)ds->d.vid, ds->name);
+		ds->said_failed = 1;
+	}
+}
+
+/* Every cold VLAN, every time it is asked: at start, once a second, and after a link
+ * event. Cheap: one if_nametoindex per entry that is not up, one netlink query per entry
+ * that is (a netdev that went away is not still present: the parent can be unplugged and
+ * re-made by the host, or somebody can delete the sub-interface, and this is what puts
+ * it back). */
+static void declared_ensure(struct hearing *h)
+{
+	int said_parent = 0;
+	for (int i = 0; i < h->n_decl; i++) {
+		struct declared_seg *ds = &h->decl[i];
+		if (!ds->cold)
+			continue;
+		if (ds->present && reac_vlan_query(ds->name, NULL) != 1) {
+			fprintf(stderr, "reac-pw: [%s] declared on trunk %s: its netdev is GONE — "
+			        "minting it again\n", ds->name, ds->d.parent);
+			ds->present = 0;
+			ds->minted = 0;
+		}
+		declared_ensure_one(ds, &said_parent);
+	}
+}
+
+/* Read the declarations once, at start: the trunks' lists first (cold), then the
+ * [segment] names (heard). */
 static void declared_load(struct hearing *h)
 {
-	/* A DECLARATION IS A SECTION IN THE OVERRIDE FILE, NOT A KEY NAME (spec §2).
-	 * reac_declared_vlan read `REAC_ROLE_<parent>.<vid>`'s NAME to mint a netdev before
-	 * anything was heard — the cold-boot fix of 2026-09-15, withdrawn 2026-09-23 — but
-	 * the declaration then outlived what declared it: three master VLANs were left
-	 * standing on a 100 Mbit port with no box on any of them (auto-role §5d). Naming a
-	 * segment in this file is an explicit act; a role projection is a side effect. */
 	struct reac_declared_vlan tab[REAC_DECLARED_VLAN_MAX];
 	int count = 0;
-	int n = reac_segconf_declared(&g_segconf, tab, REAC_DECLARED_VLAN_MAX, &count);
+	int n = reac_segconf_trunk_vlans(&g_segconf, tab, REAC_DECLARED_VLAN_MAX, &count);
+	int n_cold = count;
+	if (n >= 0)
+		n = reac_segconf_declared(&g_segconf, tab, REAC_DECLARED_VLAN_MAX, &count);
 	if (n >= 0)
 		n = count;
 	if (n < 0) {
@@ -4254,6 +4386,8 @@ static void declared_load(struct hearing *h)
 		 * declarations and nothing else is served: this line is the only notice the
 		 * ones past the bound ever get, so it names the bound and what it costs. */
 		n = REAC_DECLARED_VLAN_MAX;
+		if (n_cold > n)
+			n_cold = n;
 		fprintf(stderr, "reac-pw: more than %d declared VLAN segments — only the first "
 		        "%d are served; the rest are NOT served, and this line is the only "
 		        "notice of them\n", REAC_DECLARED_VLAN_MAX, REAC_DECLARED_VLAN_MAX);
@@ -4262,6 +4396,7 @@ static void declared_load(struct hearing *h)
 		struct declared_seg *ds = &h->decl[h->n_decl];
 		memset(ds, 0, sizeof *ds);
 		ds->d = tab[i];
+		ds->cold = i < n_cold;
 		if (reac_vlan_name(ds->d.parent, ds->d.vid, ds->name, sizeof ds->name) != 0) {
 			fprintf(stderr, "reac-pw: declared segment %s.%u does not fit in an "
 			        "interface name — it cannot be served\n",
@@ -4269,15 +4404,124 @@ static void declared_load(struct hearing *h)
 			continue;
 		}
 		h->n_decl++;
+		if (ds->cold)
+			h->n_cold++;
 	}
-	if (h->n_decl == 0)
+	/* THE TRUNKS, one line each: the file the list came from is part of it, because a
+	 * list the operator did not expect is one journal line from the file that set it. */
+	for (int i = 0; i < g_segconf.n_trunks; i++) {
+		const struct reac_segconf_trunk *t = &g_segconf.trunk[i];
+		if (!t->vlans_set)
+			continue;
+		fprintf(stderr, "reac-pw: [%s] declared trunk (%s):", t->parent, t->vlans_file);
+		for (int k = 0; k < h->n_decl; k++)
+			if (h->decl[k].cold && strcmp(h->decl[k].d.parent, t->parent) == 0)
+				fprintf(stderr, " %s", h->decl[k].name);
+		fprintf(stderr, " — each is minted now and whenever the parent appears, and "
+		        "knocked on like any wire; nothing tagged has to be heard first "
+		        "(reac-pw#99)\n");
+	}
+	if (h->n_decl == h->n_cold)
 		return;
-	fprintf(stderr, "reac-pw: %d declared VLAN segment(s):", h->n_decl);
+	fprintf(stderr, "reac-pw: %d declared VLAN segment(s):", h->n_decl - h->n_cold);
 	for (int i = 0; i < h->n_decl; i++)
-		fprintf(stderr, " %s", h->decl[i].name);
+		if (!h->decl[i].cold)
+			fprintf(stderr, " %s", h->decl[i].name);
 	fprintf(stderr, " — none is minted until a tagged frame with its VID is heard on its "
 	        "parent (we don't carry any VLANs if we don't detect VLANs, 2026-09-23); the "
 	        "declaration pins the segment's role when it is\n");
+}
+
+/* One cold VLAN let go — at exit, or withdrawn from the list while the daemon runs (`why`):
+ * what we minted we remove, what we adopted we leave exactly as found. */
+static void declared_release_one(struct declared_seg *ds, const char *why)
+{
+	if (!ds->cold || !ds->present)
+		return;
+	if (!ds->minted) {
+		fprintf(stderr, "reac-pw: [%s] left alone — %s, and the host made it, so it is "
+		        "not ours to remove\n", ds->name, why);
+		ds->present = 0;
+		return;
+	}
+	if (reac_vlan_delete(ds->name) == 0)
+		fprintf(stderr, "reac-pw: [%s] removed — %s and ours, so we take it away\n",
+		        ds->name, why);
+	else
+		fprintf(stderr, "reac-pw: [%s] was ours and cannot be removed: %s — it is left "
+		        "behind, and the next start re-owns it by its alias\n",
+		        ds->name, strerror(errno));
+	ds->minted = 0;
+	ds->present = 0;
+}
+
+/* The exit's half of the cold contract, beside reac_topo's. */
+static void declared_release_all(struct hearing *h)
+{
+	for (int i = 0; i < h->n_decl; i++)
+		declared_release_one(&h->decl[i], "declared on its trunk");
+}
+
+/* THE LEDGER FOLLOWS THE FILE, LIVE (review of reac-pw#100: the console never restarts the
+ * daemon). When reac_segconf_refresh has re-read the override file or a drop-in, the cold
+ * list is read again: an id added is minted on the next ensure, an id withdrawn is released
+ * — removed if we minted it, left alone if the host made it — and an entry that persists
+ * keeps its state. The [segment] names are re-read with it. Said per change, never per
+ * poll. */
+/* Does the file say something else than the ledger holds? The file is re-read by whichever
+ * reader asks first (a link event's role or ignore lookup, or the poll below), so the change
+ * is seen here by COMPARING the lists, never by who happened to notice the stat. */
+static int declared_differs(const struct hearing *h)
+{
+	struct reac_declared_vlan tab[REAC_DECLARED_VLAN_MAX];
+	int count = 0;
+	int n = reac_segconf_trunk_vlans(&g_segconf, tab, REAC_DECLARED_VLAN_MAX, &count);
+	const int n_cold = count;
+	if (n >= 0)
+		n = reac_segconf_declared(&g_segconf, tab, REAC_DECLARED_VLAN_MAX, &count);
+	if (n < 0)
+		count = REAC_DECLARED_VLAN_MAX;
+	if (count != h->n_decl || n_cold != h->n_cold)
+		return 1;
+	for (int i = 0; i < count; i++)
+		if (h->decl[i].d.vid != tab[i].vid || strcmp(h->decl[i].d.parent, tab[i].parent) != 0 ||
+		    h->decl[i].cold != (i < n_cold))
+			return 1;
+	return 0;
+}
+
+static void declared_reload(struct hearing *h)
+{
+	struct declared_seg old[REAC_DECLARED_VLAN_MAX];
+	const int n_old = h->n_decl;
+	memcpy(old, h->decl, sizeof old);
+	h->n_decl = 0;
+	h->n_cold = 0;
+	declared_load(h);
+	/* what persists keeps its state; what is gone, or no longer cold, is let go */
+	for (int i = 0; i < n_old; i++) {
+		struct declared_seg *o = &old[i];
+		const int k = declared_find(h, o->d.parent, o->d.vid);
+		if (k >= 0 && h->decl[k].cold && o->cold) {
+			h->decl[k].present = o->present;
+			h->decl[k].minted = o->minted;
+			h->decl[k].said_waiting = o->said_waiting;
+			h->decl[k].said_failed = o->said_failed;
+			continue;
+		}
+		if (o->cold)
+			declared_release_one(o, "withdrawn from its trunk's declared VLANs");
+	}
+	for (int k = 0; k < h->n_decl; k++)
+		if (h->decl[k].cold && !h->decl[k].present) {
+			int seen = 0;
+			for (int i = 0; i < n_old && !seen; i++)
+				seen = old[i].cold && old[i].d.vid == h->decl[k].d.vid &&
+				       strcmp(old[i].d.parent, h->decl[k].d.parent) == 0;
+			if (!seen)
+				fprintf(stderr, "reac-pw: [%s] added to trunk %s's declared VLANs — "
+				        "minted now\n", h->decl[k].name, h->decl[k].d.parent);
+		}
 }
 
 /* One ENSURE: adopt what is there, create what is not, and say which. */
@@ -4309,8 +4553,26 @@ static void topo_ensure(struct hearing *h, const char *parent, uint16_t vid, uin
 		reac_topo_ensure_failed(&h->topo, parent, vid, now);
 		return;
 	}
-	/* A DECLARED VID IS MINTED HERE LIKE ANY OTHER (2026-09-23): the declaration pins
-	 * its role, not its lifetime. It is ours, and it goes when its silence hold says. */
+	/* A VID DECLARED ON ITS TRUNK IS THE COLD LEDGER'S, NOT THE HEARD TABLE'S (reac-pw#99).
+	 * Its netdev was minted before any frame arrived, and its lifetime is the daemon's:
+	 * recorded as ADOPTED (`minted = 0`), which is exactly the flag that stops
+	 * reac_topo_release deleting it 30 s into a quiet show; declared_release_all removes
+	 * it at exit, and only if we minted it. A [segment <parent>.<vid>] name is minted here
+	 * like any other (2026-09-23): the declaration pins its role, not its lifetime. */
+	int di = declared_find(h, parent, vid);
+	if (di >= 0 && h->decl[di].cold) {
+		int said = 0;
+		declared_ensure_one(&h->decl[di], &said);
+		if (h->decl[di].present) {
+			reac_topo_ensured(&h->topo, parent, vid, 0);
+			fprintf(stderr, "reac-pw: [%s] vid %u: %s is declared on this trunk and "
+			        "already up — served, and its netdev outlives any silence on this "
+			        "VID\n", parent, (unsigned)vid, name);
+		} else {
+			reac_topo_ensure_failed(&h->topo, parent, vid, now);
+		}
+		return;
+	}
 	int ours = 0;
 	int present = reac_vlan_query(name, &ours);
 	if (present == 1) {
@@ -4350,10 +4612,19 @@ static void topo_ensure(struct hearing *h, const char *parent, uint16_t vid, uin
  * ours and is left exactly as it was found. */
 static void topo_release(struct hearing *h, const char *parent, uint16_t vid, int minted)
 {
-	(void)h;
 	char name[IFNAMSIZ];
 	if (reac_vlan_name(parent, vid, name, sizeof name) != 0)
 		return;
+	/* A VID DECLARED ON ITS TRUNK STAYS: silence is what a cold VLAN starts in, and the
+	 * knock on it goes on at its backed-off period (reac-pw#99). Said only while the
+	 * netdev is still ours to keep; at exit declared_release_all has already spoken. */
+	int di = declared_find(h, parent, vid);
+	if (di >= 0 && h->decl[di].cold) {
+		if (h->decl[di].present)
+			fprintf(stderr, "reac-pw: [%s] stays — it is declared on its trunk, and "
+			        "silence does not release it\n", name);
+		return;
+	}
 	if (!minted) {
 		fprintf(stderr, "reac-pw: [%s] left alone — the host made it, so it is not "
 		        "ours to remove\n", name);
@@ -4468,7 +4739,12 @@ static void topo_apply(struct hearing *h, uint64_t now)
 static void hearing_apply(struct hearing *h)
 {
 	struct reac_ifscan_event ev;
+	int own_read = 0;
 	while (reac_ifscan_next(&h->scan, &ev)) {
+		if (!own_read) {
+			own_macs_read();
+			own_read = 1;
+		}
 		const struct reac_ifscan_entry *e = reac_ifscan_find(&h->scan, ev.name);
 		switch (ev.verb) {
 		case REAC_IFSCAN_LISTEN:
@@ -4568,12 +4844,20 @@ static void hearing_apply(struct hearing *h)
 	}
 }
 
+static void hearing_ports_see(struct hearing *h, uint64_t now);
+
 static void on_hearing_nl_io(void *data, int fd, uint32_t mask)
 {
 	(void)fd;
 	struct hearing *h = data;
-	if (mask & SPA_IO_IN) {
+	if (reac_io_ready(mask)) {
 		reac_ifscan_drain(&h->scan, monotonic_ns());
+		/* THE HOLD GOES ON AS THE CARRIER GOES AWAY, not a poll later. */
+		reac_ptab_links(&g_ports, monotonic_ns());
+		/* AND A REPLUGGED PORT GETS ITS DROP AS IT APPEARS: it is a new netdev with no
+		 * filter on it, and every program that waited for it is about to send. */
+		hearing_ports_see(h, monotonic_ns());
+		h->decl_recheck = 1;   /* a parent may have appeared, or a sub-interface gone */
 	}
 }
 
@@ -4662,6 +4946,10 @@ static void hearing_hunt(struct hearing *h, uint64_t now)
 		 * for nine minutes while carrying 0 RX packets. reac_tapwait.h holds the
 		 * journal and the rule — a sighting binds while it is FRESH, and a wire that
 		 * has gone silent goes back to the masterless observation below. */
+		/* THE PORT LISTENS BEFORE ANYTHING IS DECIDED ON IT (§2d), a pin included. A tap
+		 * sends nothing and does not wait. */
+		if (!sn->tap_pinned && !reac_ptab_may_send(&g_ports, sn->name))
+			continue;
 		const struct reac_tapwait_in tw = {
 			.tapped = tp != NULL,
 			.untagged = tp ? tp->untagged : 0,
@@ -4681,7 +4969,9 @@ static void hearing_hunt(struct hearing *h, uint64_t now)
 		 * evidence to require before acting on it. The listener then serves whatever
 		 * the survey hears, and a VACANT DOOR when it hears nothing. */
 		if (sn->tap_pinned) {
-			if (!sn->tap_served) {
+			if (!sn->tap_served && sn->port_silent) {
+				sn->tap_served = 1;
+			} else if (!sn->tap_served) {
 				sn->tap_served = 1;
 				fprintf(stderr, "reac-pw: [%s] %s [segment %s] role pins this segment as "
 				        "TAP — serving on link with no frame waited for: a tap "
@@ -5041,6 +5331,11 @@ static void hearing_join_box_master_on_pinned(struct hearing *h, uint64_t now)
 		snprintf(name, sizeof name, "%s", L->cfg.rxcfg.source ? L->cfg.rxcfg.source : "");
 		if (!name[0])
 			continue;
+		/* THE PORT'S RULE FIRST: unless joining was chosen here, the box that masters this
+		 * wire makes it a Listener, and hearing_silence takes the engine down. */
+		reac_ptab_heard(&g_ports, name, mac, REAC_RIVAL_BOX);
+		if (reac_ptab_silent(&g_ports, name))
+			continue;
 		fprintf(stderr, "reac-pw: [%s] %s [segment %s] role pins this segment MASTER and "
 		        "%02x:%02x:%02x:%02x:%02x:%02x masters it at %u ch, a BOX width — "
 		        "JOINING it as its slave at that width. The box's audio is served; its "
@@ -5276,6 +5571,7 @@ static void hearing_knock_wake(struct hearing *h, uint64_t now)
 			        "'%s' goes down for %u ms and back up (edge %u of %u)\n", sn->name,
 			        (unsigned long long)o.scene_pushes, sn->name, REAC_WAKE_DOWN_MS,
 			        kl->kl.wake.bounces, REAC_WAKE_MAX_BOUNCES);
+			reac_ptab_bounce(&g_ports, sn->name, now);
 			if (reac_link_admin(sn->name, 0) != 0) {
 				reac_code_emit(stderr, "reac-pw", RC_E_WAKE_EDGE,
 				        "[%s] the wake edge was REFUSED (errno %d): nothing was touched; "
@@ -5295,6 +5591,83 @@ static void hearing_knock_wake(struct hearing *h, uint64_t now)
 	}
 }
 
+/* ---- THE PORT'S WORD, APPLIED (arbitration spec §2d) -------------------------------- */
+
+static void ports_segment(const char *name, struct reac_ptab_segment *out)
+{
+	memset(out, 0, sizeof *out);
+	if (!reac_segconf_role(&g_segconf, name, &out->intent))
+		out->intent = REAC_ROLE_INTENT_AUTO;
+	const struct listener *L = hearing_listener(&g_hear, name);
+	if (!L || L->cfg.tap || L->cfg.door_only || L->cfg.role != REAC_ROLE_MASTER)
+		return;
+	out->driving = 1;
+	out->enrolled = L->sink && reac_sink_node_recognized_box(L->sink) != NULL;
+}
+
+static void ports_past_queue(const char *name, int allowed)
+{
+	const struct listener *L = hearing_listener(&g_hear, name);
+	if (L && L->sink)
+		reac_pacer_launch_queue_bypass(reac_sink_node_pacer(L->sink), allowed);
+}
+
+/* Every interface that exists, and every port the conf names. An ignored one is left exactly
+ * as found, unless the operator asked for it to be silent. */
+static void hearing_ports_see(struct hearing *h, uint64_t now)
+{
+	for (int i = 0; i < REAC_IFSCAN_MAX; i++) {
+		const struct reac_ifscan_entry *e = &h->scan.ifs[i];
+		if (e->state != REAC_IFSCAN_ABSENT && !reac_segconf_ignored(&g_segconf, e->name))
+			reac_ptab_see(&g_ports, e->name, now);
+	}
+	reac_ptab_see_declared(&g_ports, now);
+}
+
+static void hearing_rehear(struct hearing *h, const char *seg, const char *why, uint64_t now)
+{
+	char name[IFNAMSIZ];
+	snprintf(name, sizeof name, "%s", seg);
+	const int served = hearing_listener(h, name) != NULL;
+	hearing_drop(h, name, why);
+	sniffer_close(h, name);
+	sniffer_open_ex(h, name, 0);
+	if (served)
+		reac_ifscan_serve_failed(&h->scan, name, now);
+}
+
+/* WHAT IS RUNNING MUST AGREE WITH THE PORT, asked on every poll and not on an edge: an
+ * engine on a segment that went silent comes down, a tap on a port that was released is
+ * heard afresh, and nothing of ours goes on sending in a listening window the kernel is not
+ * covering (the machine's own network port). */
+static void hearing_silence(struct hearing *h, uint64_t now)
+{
+	for (int i = 0; i < h->n_slots; i++) {
+		const struct listener *L = &h->listeners[i];
+		if (!L->opened || !L->cfg.rxcfg.source)
+			continue;
+		const char *name = L->cfg.rxcfg.source;
+		const int silent = reac_ptab_silent(&g_ports, name);
+		if (silent != L->cfg.port_silent)
+			hearing_rehear(h, name, silent ? "its port is a Listener: nothing is sent here"
+			                               : "its port is no longer a Listener", now);
+		else if (!L->cfg.tap && !L->cfg.door_only && !reac_ptab_may_send(&g_ports, name) &&
+		         !reac_ptab_blocked(&g_ports, name))
+			hearing_rehear(h, name, "the link changed: listening before sending again", now);
+	}
+	for (int i = 0; i < REAC_IFSCAN_MAX; i++) {
+		struct sniffer *sn = &h->sniff[i];
+		if (sn->name[0] &&
+		    (sn->port_silent != reac_ptab_silent(&g_ports, sn->name) ||
+		     (sn->knock_tx_open && !reac_ptab_may_send(&g_ports, sn->name)))) {
+			char name[IFNAMSIZ];
+			snprintf(name, sizeof name, "%s", sn->name);
+			sniffer_close(h, name);
+			sniffer_open_ex(h, name, 0);
+		}
+	}
+}
+
 static void hearing_poll(struct hearing *h)
 {
 	if (!h->enabled)
@@ -5306,6 +5679,9 @@ static void hearing_poll(struct hearing *h)
 		    atomic_load_explicit(&L->rx.iface_lost, memory_order_acquire))
 			reac_ifscan_gone(&h->scan, L->cfg.rxcfg.source, 0, now);
 	}
+	hearing_ports_see(h, now);
+	reac_ptab_poll(&g_ports, now);
+	hearing_silence(h, now);
 	hearing_hunt(h, now);
 	hearing_join_box_master_on_pinned(h, now);
 	hearing_reevaluate(h, now);
@@ -5313,6 +5689,20 @@ static void hearing_poll(struct hearing *h)
 	hearing_knock_wake(h, now);
 	hearing_yield(h, now);
 	reac_ifscan_tick(&h->scan, now);
+	/* THE COLD VLANS, once a second and after any link event, BEFORE the interface table
+	 * is applied so a netdev minted here is listened to on this very poll. Once a second
+	 * the override file and its drop-ins are stat'ed first (reac_segconf_refresh, a handful
+	 * of stats): a list the console rewrote is followed live, never on a restart. */
+	const int second = ++h->decl_polls % 5 == 0;
+	if (second) {
+		reac_segconf_refresh(&g_segconf);
+		if (declared_differs(h))
+			declared_reload(h);
+	}
+	if (h->n_cold && (h->decl_recheck || second)) {
+		h->decl_recheck = 0;
+		declared_ensure(h);
+	}
 	hearing_apply(h);
 	topo_apply(h, now);
 }
@@ -5339,8 +5729,17 @@ static int hearing_start(struct hearing *h, struct pw_loop *loop, struct listene
 		return -1;
 	}
 	h->enabled = 1;
-	/* THE DECLARED SEGMENTS — reported, and minted only when heard (2026-09-23). */
+	/* EVERY PORT IS HELD SILENT NOW, before a VLAN is minted or a listener opened on it. */
+	own_macs_read();
+	reac_ptab_open(&g_ports, &(struct reac_ptab_host){
+		.loop = loop, .conf = &g_segconf, .own = &g_own_macs, .segment = ports_segment,
+		.past_queue = ports_past_queue });
+	hearing_ports_see(h, now);
+	reac_ptab_poll(&g_ports, now);
+	/* THE DECLARED SEGMENTS: a trunk's list minted cold now (reac-pw#99); a [segment]
+	 * name reported, and minted only when heard (2026-09-23). */
 	declared_load(h);
+	declared_ensure(h);
 	int eth = 0;
 	for (int i = 0; i < REAC_IFSCAN_MAX; i++)
 		if (h->scan.ifs[i].state != REAC_IFSCAN_ABSENT)
@@ -5363,6 +5762,7 @@ static void hearing_stop(struct hearing *h)
 	 * the mint alias is what lets the next start re-own them instead of inheriting
 	 * them as somebody else's for ever. */
 	reac_served_unmark_all(&h->marks);
+	declared_release_all(h);
 	reac_topo_release_all(&h->topo);
 	struct reac_topo_event ev;
 	while (reac_topo_next(&h->topo, &ev))
@@ -5582,6 +5982,7 @@ static void on_roster_timer(void *data, uint64_t expirations)
 		reac_roster_node_destroy(g_roster_node);
 		g_roster_node = NULL;
 		reac_roster_forget(&g_roster);
+		reac_ptab_forget(&g_ports);
 		g_roster_said = 0;
 	}
 	if (!g_roster_node) {
@@ -5633,6 +6034,7 @@ static void on_roster_timer(void *data, uint64_t expirations)
 		reac_roster_node_destroy(g_roster_node);
 		g_roster_node = reac_roster_node_new(rc->loop);
 		reac_roster_forget(&g_roster);
+		reac_ptab_forget(&g_ports);
 		g_roster_said = 0;      /* a new node has a new id, and the operator reads it */
 		if (!g_roster_node) {
 			reac_code_emit(stderr, "reac-pw", RC_E_ROSTER_NODE,
@@ -5642,7 +6044,7 @@ static void on_roster_timer(void *data, uint64_t expirations)
 			return;
 		}
 	}
-	struct reac_roster_kv kv[REAC_ROSTER_KV_MAX];
+	struct reac_roster_kv kv[REAC_ROSTER_KV_MAX + REAC_PTAB_KV_MAX];
 	int n = reac_roster_delta(&g_roster, kv, REAC_ROSTER_KV_MAX);
 	if (n < 0) {
 		static int said;
@@ -5651,6 +6053,8 @@ static void on_roster_timer(void *data, uint64_t expirations)
 			        "was NOT published — the roster node is STALE (said once)\n");
 		return;
 	}
+	const int segs = n;
+	n += reac_ptab_delta(&g_ports, kv + n, REAC_PTAB_KV_MAX);
 	if (n == 0)
 		return;   /* nothing moved: the whole point — no property storm, no node churn */
 	/* COMMIT ONLY WHAT WAS PUBLISHED. A refused delta that was committed anyway would
@@ -5659,6 +6063,7 @@ static void on_roster_timer(void *data, uint64_t expirations)
 	if (reac_roster_node_publish(g_roster_node, kv, n) != 0)
 		return;
 	reac_roster_commit(&g_roster);
+	reac_ptab_commit(&g_ports, kv + segs, n - segs);
 }
 
 struct rate_reopen_ctx { struct listener *listeners; int n; struct pw_loop *loop; };
@@ -5808,24 +6213,6 @@ static void segconf_announce(void)
 			        sg->ignore ? sg->ignore_file : "",
 			        sg->ignore ? ")" : "");
 		}
-		/* `ignore = yes` IS HONOURED AND, SINCE #40, RARELY NEEDED. It was the #31
-		 * workaround for a trunk NIC flooded on silence; a silent wire is now listened to
-		 * and knocked on, and a trunk parent goes quiet once its VLANs' tags are heard. One
-		 * line, so a file written for the old daemon says what it still does. */
-		char ign[160] = "";
-		size_t in = 0;
-		int n_ign = 0;
-		for (int i = 0; i < g_segconf.n; i++)
-			if (g_segconf.seg[i].ignore && in + 2 < sizeof ign) {
-				in += (size_t)snprintf(ign + in, sizeof ign - in, "%s%s", n_ign ? ", " : "",
-				                       g_segconf.seg[i].name);
-				n_ign++;
-			}
-		if (n_ign)
-			fprintf(stderr, "reac-pw: `ignore = yes` on %s is honoured: never listened to, "
-			        "never sent on. It is no longer needed for a trunk NIC or a NIC with no REAC "
-			        "on it (such a wire is listened to and knocked on, never streamed at); keep "
-			        "it only to leave that NIC untouched\n", ign);
 	}
 	for (int i = 0; i < g_segconf.n_refusals; i++)
 		fprintf(stderr, "reac-pw: REFUSED %s\n", g_segconf.refusal[i]);
@@ -5833,16 +6220,6 @@ static void segconf_announce(void)
 		fprintf(stderr, "reac-pw: %u line(s) were refused in all; the first %d are "
 		        "above, each naming its own file\n",
 		        g_segconf.refused, g_segconf.n_refusals);
-	/* AND THE HOST-WIDE KEY THAT NO LONGER DOES ANYTHING. The per-segment ones are named
-	 * as each interface is met (segment_say_env_role_retired); this is the bare one, which
-	 * belongs to no interface and would otherwise never be mentioned at all. */
-	char v[256];
-	enum reac_conf_layer l = reac_conf_lookup("REAC_ROLE", NULL, NULL, v, sizeof v);
-	if (l != REAC_CONF_NONE)
-		fprintf(stderr, "reac-pw: REAC_ROLE='%s' in %s is IGNORED: there is no host-wide "
-		        "role — a role is a fact about ONE wire, and the only thing that can "
-		        "state one is %s [segment <name>] role= (spec 2026-09-16)\n",
-		        v, reac_conf_layer_name(l), REAC_SEGCONF_FILE);
 }
 
 /* REACPW_CLOCK_REF, resolved ONCE into a STATIC buffer — the same process-lifetime
@@ -5863,6 +6240,74 @@ static const char *resolve_clock_ref(void)
 	return cached;
 }
 
+/* THE NUMERIC KNOBS, REFUSED AT THE DOOR. A value is a whole decimal number, in range,
+ * with nothing after it: "5s" is not 5, "-1" is not accepted where only a count is, ""
+ * is not 0, and a number that does not fit a long is not clamped. Each is refused by
+ * NAME at start (exit 2) rather than becoming a different value silently, which is the
+ * daemon's own rule for REAC_RATE ("a layer that answered with nonsense must SAY so").
+ * Resolved ONCE through the knob table (argv > conf > env, like every other knob) into
+ * these statics; the use sites read them and parse nothing. */
+
+static int knob_parse_long(const char *v, long lo, long hi, long *out)
+{
+	if (!v || (*v != '-' && *v != '+' && (*v < '0' || *v > '9')))
+		return -1;               /* empty, a space, a letter: not a number */
+	char *end = NULL;
+	/* No errno test: a number that does not fit a long comes back saturated at LONG_MAX
+	 * or LONG_MIN, and every range passed here sits strictly inside those, so the range
+	 * check below refuses it (the "99999999999999999999" cases of
+	 * tests/numeric-knobs-are-refused.sh pass with the errno arm removed). */
+	long n = strtol(v, &end, 10);
+	if (end == v || *end != '\0' || n < lo || n > hi)
+		return -1;
+	*out = n;
+	return 0;
+}
+
+/* 0 = unset or valid (*out set, left at `dflt` when unset), -1 = refused and said so. */
+static int knob_numeric(const char *key, long lo, long hi, long dflt, long *out)
+{
+	char v[64];
+	*out = dflt;
+	enum reac_conf_layer l = reac_knobs_resolve(key, v, sizeof v);
+	if (l == REAC_CONF_NONE)
+		return 0;
+	if (knob_parse_long(v, lo, hi, out) != 0) {
+		fprintf(stderr, "reac-pw: %s='%s' from %s refused: want a whole number from %ld "
+		        "to %ld and nothing after it\n", key, v, reac_conf_layer_name(l), lo, hi);
+		*out = dflt;
+		return -1;
+	}
+	return 0;
+}
+
+/* Every numeric knob, all of them checked so one run names every bad one. Returns 0 or
+ * 2 (the exit code), before any capability is read. */
+static int numeric_knobs_door(void)
+{
+	long v, junk;
+	int bad = 0;
+	bad |= knob_numeric("REACPW_GRANT_DWELL_MS", 0, 599999, 0, &g_knob_grant_dwell_ms);
+	bad |= knob_numeric("REACPW_GRANT_DWELL_S", 0, 3600, 0, &g_knob_grant_dwell_s);
+	bad |= knob_numeric("REACPW_CATCHUP_MAX_SLOTS", -1, 100000, 0, &v);
+	g_knob_catchup_max_slots = (int)v;
+	bad |= knob_numeric("REACPW_BOX_MASTER_PRESILENCE_MS", 0, 600000, 0, &v);
+	g_knob_presilence_ms = (int)v;
+	bad |= knob_numeric("REACPW_GUARD_FLOOR_FRAMES", REAC_PACER_GUARD_FLOOR_MIN,
+	                    REAC_PACER_GUARD_FLOOR_MAX, 0, &g_knob_guard_floor);
+	bad |= knob_numeric("REACPW_LINK_MBIT", 1, 1000000, 1, &junk);   /* host-wide form */
+	return bad ? 2 : 0;
+}
+
+/* Before: called by the main loop every 200 ms.
+ * After:  the preamp values that changed are on their way to the disk; nothing waited. */
+static void on_headamp_store_timer(void *data, uint64_t expirations)
+{
+	(void)data;
+	(void)expirations;
+	reac_headamp_stores_tick(g_headamp_stores, monotonic_ns());
+}
+
 /* THE OTHER SIDE OF DISCOVERY AND PUBLISH: libreac reads no environment of its own
  * (libreac's 2026-09-17-tunables-api-and-shared-refusal-codes)
  * — every REACPW_* / REAC_* knob that used to be a bare getenv INSIDE reac_master.c,
@@ -5876,21 +6321,14 @@ static void push_libreac_tunables(void)
 
 	struct reac_master_tunables mt = REAC_MASTER_TUNABLES_DEFAULT;
 	mt.grant_on_declare = reac_knobs_resolve_flag("REACPW_GRANT_ON_DECLARE", 1);
-	if (reac_knobs_resolve("REACPW_GRANT_DWELL_MS", v, sizeof v) != REAC_CONF_NONE)
-		mt.grant_dwell_ms = strtol(v, NULL, 10);
-	if (reac_knobs_resolve("REACPW_GRANT_DWELL_S", v, sizeof v) != REAC_CONF_NONE)
-		mt.grant_dwell_s = strtol(v, NULL, 10);
+	mt.grant_dwell_ms = g_knob_grant_dwell_ms;   /* checked at the door */
+	mt.grant_dwell_s = g_knob_grant_dwell_s;
 	mt.no_enroll = reac_knobs_resolve_flag("REACPW_NO_ENROLL", 0);
 	mt.est_scene = reac_knobs_resolve_flag("REACPW_EST_SCENE", 0);
 	reac_master_tunables_set(&mt);
 
 	struct reac_pacer_tunables pt = REAC_PACER_TUNABLES_DEFAULT;
-	if (reac_knobs_resolve("REACPW_GUARD_FLOOR_FRAMES", v, sizeof v) != REAC_CONF_NONE) {
-		char *end = NULL;
-		unsigned long f = strtoul(v, &end, 10);
-		if (end && *end == '\0')
-			pt.guard_floor_frames = (unsigned int)f;
-	}
+	pt.guard_floor_frames = (unsigned int)g_knob_guard_floor;   /* checked at the door */
 	pt.no_headamp = reac_knobs_resolve_flag("REACPW_NO_HEADAMP", 0);
 	reac_pacer_tunables_set(&pt);
 
@@ -5899,6 +6337,11 @@ static void push_libreac_tunables(void)
 		tt.allow_wireless = v;   /* reac_transport_tunables_set copies it */
 	tt.debug = reac_knobs_resolve_flag("REAC_DEBUG", 0);
 	reac_transport_tunables_set(&tt);
+	/* A SEGMENT IS A PHYSICAL NIC OR A VLAN ON ONE (#101, libreac's reac_ifscan.h): a
+	 * bridge, veth, tun or container interface is not listened on unless named here
+	 * ("*" or a comma list). The namespace suites opt their veths in; a rig never should. */
+	reac_ifscan_set_allow_virtual(
+		reac_knobs_resolve("REAC_IFACES_ALLOW_VIRTUAL", v, sizeof v) != REAC_CONF_NONE ? v : NULL);
 }
 
 int main(int argc, char **argv)
@@ -5952,6 +6395,14 @@ int main(int argc, char **argv)
 		i++;   /* consumed the KEY=VALUE argument too */
 	}
 
+	/* A NUMERIC KNOB THAT IS NOT A NUMBER IN RANGE IS REFUSED HERE, by name, before any
+	 * capability is read: it needs none, and a typo must not wait behind the preflight. */
+	{
+		int rc = numeric_knobs_door();
+		if (rc)
+			return rc;
+	}
+
 	/* Before ANY capability is even read: uid 0 already carries every one of
 	 * them, so it must be refused first or the check right after would pass
 	 * silently over the one identity that must never start this daemon. */
@@ -5992,6 +6443,12 @@ int main(int argc, char **argv)
 	 * itself is resolved here (same table, same cli>env>conf precedence as
 	 * everything above) and pushed in before the transport starts. */
 	push_libreac_tunables();
+	if (!reac_knobs_resolve_flag("REACPW_NO_HEADAMP", 0)) {
+		char dir[PATH_MAX];
+		reac_headamp_saved_dir(dir, sizeof dir, getenv("STATE_DIRECTORY"),
+		                       getenv("XDG_STATE_HOME"), getenv("HOME"));
+		g_headamp_stores = reac_headamp_stores_new(dir);
+	}
 
 	/* THE ONE OVERRIDE, READ BEFORE ANY DECISION IS TAKEN. Every question about a
 	 * segment's role or whether to touch it at all is asked of this, so it has to be
@@ -6003,236 +6460,37 @@ int main(int argc, char **argv)
 	 * These are the flags/variables main() always had; they describe ONE
 	 * segment (the first --live, or --pcap) and nothing else. Auto-spine's
 	 * extra segments never read them — see listener_cfg_from_conf. */
-	enum reac_conf_layer rate_layer = REAC_CONF_NONE;
-	struct reac_rx_cfg rxcfg = { .kind = REAC_RX_PCAP, .source = NULL, .forced_rate = 0,
-	                             .pcap_realtime = 1 };
-	const char *tx_if = NULL;
-	enum reac_role role = REAC_ROLE_MASTER;   /* default master: preserves current behaviour */
-	/* `--role tap` is not a value of `role` above — a tap presents no end of the
-	 * pairing — so it rides beside it, exactly as listener_cfg.tap does. */
-	int role_tap = 0;
-	uint8_t src_mac[6];
-	int src_mac_set = 0;
-	int box_channels = REAC_SLAVE_BOX_CHANNELS_DEFAULT;  /* slave: our input width */
-	const struct reac_box_model *pin_model = NULL;  /* --box: pinned NODE geometry     */
-	const char *pin_label = NULL;                   /* --box: pinned node label        */
-	const char *box_pin_spec = NULL;      /* --box verbatim, for the wire-wins notice
-	                                       * that the wire disagreed with it (once) */
-	const char *inst_name = NULL;   /* --name: per-instance node suffix (one master/VLAN) */
-	/* --headamp CH:PARAM:VALUE (master role, repeatable): the per-channel head-amp
-	 * DMX table the master re-asserts to the box. At most one cell per
-	 * (channel,param); the table set() overwrites a repeat. */
-	struct reac_headamp_setting headamps[REAC_HEADAMP_MAX_CH * REAC_HEADAMP_NPARAMS];
-	int n_headamps = 0;
-	const struct reac_mixer_profile *mixer =
-		reac_mixer_profile_by_name("m200");   /* master: which desk name we log as */
-
-	/* auto-spine §5: EXTRA `--live` interfaces beyond the template's own (a
-	 * repeated flag, or a comma list in one flag). A stable copy is kept here
-	 * because the template's own iface below points at argv, which a later
-	 * split_list() call must not alias. */
-	char first_iface_buf[IFNAMSIZ + 1];
-	char extra_ifaces[REAC_PW_MAX_LISTENERS][IFNAMSIZ + 1];
-	int n_extra_ifaces = 0;
-	int have_live = 0;   /* was --live given at all (vs --pcap, vs neither) */
-
-	for (int i = 1; i < argc; i++) {
-		if (!strcmp(argv[i], "--pcap") && i + 1 < argc) {
-			rxcfg.kind = REAC_RX_PCAP; rxcfg.source = argv[++i];
-		} else if (!strcmp(argv[i], "--live") && i + 1 < argc) {
-			char toks[REAC_PW_MAX_LISTENERS][IFNAMSIZ + 1];
-			int nt = split_list(argv[++i], toks, REAC_PW_MAX_LISTENERS);
-			if (nt == 0) {
-				fprintf(stderr, "reac-pw: --live needs at least one interface name\n");
-				return 2;
-			}
-			rxcfg.kind = REAC_RX_LIVE;
-			int start = 0;
-			if (!have_live) {
-				/* The FIRST --live (of possibly several): the template's own
-				 * interface, byte-identical to today when it is the only one. */
-				snprintf(first_iface_buf, sizeof first_iface_buf, "%s", toks[0]);
-				rxcfg.source = first_iface_buf;
-				have_live = 1;
-				start = 1;
-			}
-			/* One slot of REAC_PW_MAX_LISTENERS is always the template's own
-			 * interface once this branch runs at all, so extras are bounded to
-			 * the rest — checked HERE, not left to the later array-assembly
-			 * copy to truncate silently (auto-spine: "a segment beyond the
-			 * bound is reported, never silently ignored"). */
-			for (int k = start; k < nt; k++) {
-				if (n_extra_ifaces >= REAC_PW_MAX_LISTENERS - 1) {
-					fprintf(stderr, "reac-pw: too many --live interfaces (max %d); "
-					        "'%s' is dropped\n", REAC_PW_MAX_LISTENERS, toks[k]);
-					continue;
-				}
-				snprintf(extra_ifaces[n_extra_ifaces++], sizeof extra_ifaces[0],
-				        "%s", toks[k]);
-			}
-		} else if (!strcmp(argv[i], "--rate") && i + 1 < argc) {
-			/* Validate before it reaches the ring depth (sample_rate/4): a
-			 * negative/garbage rate underflows to a huge depth, next_pow2
-			 * overflows to a 0-slot ring with mask 0xFFFFFFFF, and the first
-			 * write scribbles the heap. Accept only sane audio rates — the REAC
-			 * world is the 44.1k/48k/88.2k/96k families. */
-			int rate = atoi(argv[++i]);
-			/* ONLY THREE PACES ARE LEGAL: 44.1, 48 and 96 kHz. A Roland desk
-			 * offers exactly these and drives the segment at the one chosen;
-			 * anything else is not a slower REAC, it is not REAC, and it would
-			 * need RE-PACING between the rig clock and the wire — which reac-pw
-			 * cannot do, having no TX resampler. This used to accept anything
-			 * from 8000 to 192000 and put it on the wire, a cadence no box can
-			 * follow, called configuration. */
-			if (!reac_rate_is_closed(rate)) {
-				fprintf(stderr, "reac-pw: illegal --rate '%s'. REAC runs at "
-				        REACPW_RATES_OR " Hz and nothing else; anything "
-				        "else needs re-pacing, which reac-pw cannot do.\n",
-				        argv[i]);
-				return 2;
-			}
-			rxcfg.forced_rate = rate;
-			rate_layer = REAC_CONF_ARGV;
-		} else if (!strcmp(argv[i], "--tx") && i + 1 < argc) {
-			tx_if = argv[++i];
-		} else if (!strcmp(argv[i], "--src-mac") && i + 1 < argc) {
-			if (parse_mac(argv[++i], src_mac) != 0) {
-				fprintf(stderr, "reac-pw: bad --src-mac '%s' (want aa:bb:cc:dd:ee:ff)\n",
-				        argv[i]);
-				return 2;
-			}
-			src_mac_set = 1;
-		} else if (!strcmp(argv[i], "--role") && i + 1 < argc) {
-			if (!strcmp(argv[++i], "tap")) {
-				role_tap = 1;
-			} else if (reac_role_parse(argv[i], &role) != 0) {
-				fprintf(stderr, "reac-pw: unknown --role '%s' (master|slave|tap)\n",
-				        argv[i]);
-				return 2;
-			} else {
-				role_tap = 0;
-			}
-		} else if (!strcmp(argv[i], "--mixer") && i + 1 < argc) {
-			/* Master role: which desk name reac-pw logs as. Does not set the
-			 * wire's pace-code byte; grants are box-defined, so a box locks to
-			 * any profile. */
-			mixer = reac_mixer_profile_by_name(argv[++i]);
-			if (!mixer) {
-				fprintf(stderr, "reac-pw: unknown --mixer '%s'; known:", argv[i]);
-				for (int k = 0; reac_mixer_profile_at(k); k++)
-					fprintf(stderr, " %s (%s)", reac_mixer_profile_at(k)->name,
-					        reac_mixer_profile_at(k)->display);
-				fprintf(stderr, "\n");
-				return 2;
-			}
-		} else if (!strcmp(argv[i], "--box-model") && i + 1 < argc) {
-			/* Slave role: pick a FIXED-matrix box model (the matrix is law when we
-			 * are a stagebox). Selects the config-announce block, the ASCII name
-			 * frame, and the width in one choice. */
-			const struct reac_box_model *m = reac_box_catalogue_by_token(argv[++i]);
-			if (!m) {
-				size_t n; const struct reac_box_model *t = reac_box_catalogue(&n);
-				fprintf(stderr, "reac-pw: unknown --box-model '%s'; known:", argv[i]);
-				for (size_t k = 0; k < n; k++)
-					fprintf(stderr, " %s (%s)", t[k].token, t[k].display);
-				fprintf(stderr, "\n");
-				return 2;
-			}
-			box_channels = m->in_ch;
-		} else if (!strcmp(argv[i], "--box-channels") && i + 1 < argc) {
-			box_channels = atoi(argv[++i]);
-			if (box_channels < REAC_BRAID_PAIR_CHANNELS || box_channels > REAC_MAX_CHANNELS ||
-			    box_channels % REAC_BRAID_PAIR_CHANNELS) {
-				fprintf(stderr, "reac-pw: --box-channels must be even, "
-				        REACPW_STR(REAC_BRAID_PAIR_CHANNELS) "..%d "
-				        "(e.g. " REACPW_STR(REAC_BOX_S0808_IN) " = S-0808, "
-				        REACPW_STR(REAC_BOX_S1608_IN) " = S-1608, "
-				        REACPW_STR(REAC_BOX_S4000S_3208_IN) " = S-4000S)\n", REAC_MAX_CHANNELS);
-				return 2;
-			}
-		} else if (!strcmp(argv[i], "--box") && i + 1 < argc) {
-			/* MASTER role: the operator's PIN for a FIXED INSTALLATION — the nodes
-			 * exist, named and sized, from boot rather than appearing when the box
-			 * powers up (operator, 2026-08-22: reac-pw is a daemon in its own right
-			 * and a permanent rig pins its patch; a console is the autodetect case,
-			 * and the two are complementary, not alternatives).
-			 *
-			 * IT PINS NODE GEOMETRY AND LABEL, AND NOTHING ELSE. This flag was retired
-			 * on 2026-08-05 because it also pre-fabricated a head-amp ENROLLMENT from
-			 * a guess, and a box granted slots it does not own "links, streams audio,
-			 * and silently ignores every head-amp record" (902bf39). That door stays
-			 * shut: reac_master_set_box remains fed only by what a box declares about
-			 * itself. The pin says what to CALL the ports and how many to make; the
-			 * wire says what is actually out there, and where they disagree the WIRE
-			 * WINS and says so once (reac_box_pin_notice, autodetect watcher above). */
-			const char *spec = argv[++i];
-			if (reac_box_pin_parse(spec, &pin_model, &pin_label) != 0) {
-				size_t nm; const struct reac_box_model *t = reac_box_catalogue(&nm);
-				fprintf(stderr, "reac-pw: unknown --box model '%s'; known:", spec);
-				for (size_t k = 0; k < nm; k++)
-					fprintf(stderr, " %s", t[k].token);
-				fprintf(stderr, "  (form: MODEL[:LABEL])\n");
-				return 2;
-			}
-			box_pin_spec = spec;
-		} else if (!strcmp(argv[i], "--name") && i + 1 < argc) {
-			inst_name = argv[++i];   /* per-instance PW node suffix (multi-master) */
-		} else if (!strcmp(argv[i], "--headamp") && i + 1 < argc) {
-			/* MASTER role: one per-channel head-amp cell the master re-asserts to
-			 * the box (declarative/DMX). Repeatable; the table dedups per cell. */
-			if (n_headamps >= (int)(sizeof headamps / sizeof headamps[0])) {
-				fprintf(stderr, "reac-pw: too many --headamp settings (max %d)\n",
-				        (int)(sizeof headamps / sizeof headamps[0]));
-				return 2;
-			}
-			if (parse_headamp(argv[++i], &headamps[n_headamps]) != 0) {
-				fprintf(stderr, "reac-pw: bad --headamp '%s' (want "
-				        "CH:phantom|pad|sens:VALUE; CH 0..%d wire channel; "
-				        "VALUE 0/1 for phantom|pad, 0..%d raw code for sens)\n",
-				        argv[i], REAC_HEADAMP_MAX_CH - 1, REAC_HEADAMP_SENS_MAX);
-				return 2;
-			}
-			n_headamps++;
-		} else if (!strcmp(argv[i], "--set") && i + 1 < argc) {
-			/* ALREADY RESOLVED, ABOVE. The knob pre-pass reads every --set before
-			 * a capability is touched, so all this arm owes is to step over the
-			 * KEY=VALUE it consumed. Without it the flag loop fell through to
-			 * `usage()` and the daemon EXITED 2 on the very flag --help documents:
-			 * `--set` was proven by a unit test that calls reac_knobs_set_argv()
-			 * and never ran the binary, so it had never once worked on a command
-			 * line (found 2026-09-20, by the first test that passed one). */
-			i++;
-		} else {
-			usage(argv[0]);
-			return 2;
-		}
+	struct reac_cli cli;   /* must outlive rxcfg: rxcfg.source can point into it */
+	int cli_rc = reac_cli_parse(argc, argv, &cli);
+	if (cli_rc == REAC_CLI_USAGE) {
+		usage(argv[0]);
+		return 2;
 	}
+	if (cli_rc != 0)
+		return cli_rc;
+	enum reac_conf_layer rate_layer = cli.rate_layer;
+	struct reac_rx_cfg rxcfg = cli.rxcfg;
+	const char *tx_if = cli.tx_if;
+	enum reac_role role = cli.role;
+	int role_tap = cli.role_tap;
+	const uint8_t *src_mac = cli.src_mac;
+	int src_mac_set = cli.src_mac_set;
+	int box_channels = cli.box_channels;
+	const struct reac_box_model *box_row = cli.box_row;
+	const struct reac_box_model *pin_model = cli.pin_model;
+	const char *pin_label = cli.pin_label;
+	const char *box_pin_spec = cli.box_pin_spec;
+	const char *inst_name = cli.inst_name;
+	const struct reac_headamp_setting *headamps = cli.headamps;
+	int n_headamps = cli.n_headamps;
+	const struct reac_mixer_profile *mixer = cli.mixer;
+	const char (*extra_ifaces)[IFNAMSIZ + 1] = (const char (*)[IFNAMSIZ + 1])cli.extra_ifaces;
+	int n_extra_ifaces = cli.n_extra_ifaces;
+	int have_live = cli.have_live;
 
 	/* Neither --pcap nor --live: the packaged-service shape. Nothing is read from
 	 * anywhere to decide which interfaces to serve — the daemon HEARS them. */
 	int hearing = rxcfg.source == NULL;
-	if (reac_role_validate(role, tx_if != NULL) != 0) {
-		fprintf(stderr, "reac-pw: --role slave needs --tx IFNAME (the REAC NIC for the "
-		                "upstream return + handshake)\n");
-		return 2;
-	}
-	/* --box declares the box a MASTER serves. As a SLAVE we ARE the box, and our own
-	 * width is a different fact with no wire to learn it from: --box-channels /
-	 * --box-model. Reject the mix rather than mislead about which one is in force. */
-	if (role == REAC_ROLE_SLAVE && pin_model) {
-		fprintf(stderr, "reac-pw: --box is a MASTER-role option (it pins the box this "
-		                "master serves); a SLAVE's own width is --box-channels or "
-		                "--box-model.\n");
-		return 2;
-	}
-	/* --headamp drives the box's preamps — only the MASTER commands them; as a slave
-	 * WE are the box and receive them (surfaced in the RX log). Reject the mix. */
-	if (role == REAC_ROLE_SLAVE && n_headamps > 0) {
-		fprintf(stderr, "reac-pw: --headamp is a master-role option (the master commands "
-		                "the box's preamps); a slave receives head-amp records, it does "
-		                "not send them\n");
-		return 2;
-	}
 
 	/* ---- assemble the listener array --------------------------------- */
 	struct listener listeners[REAC_PW_MAX_LISTENERS];
@@ -6255,6 +6513,7 @@ int main(int argc, char **argv)
 		memcpy(c->src_mac, src_mac, 6);
 		c->src_mac_set = src_mac_set;
 		c->box_channels = box_channels;
+		c->slave_row = box_row;
 		c->pin_model = pin_model;
 		c->pin_label = pin_label;
 		c->box_pin_spec = box_pin_spec;
@@ -6284,6 +6543,7 @@ int main(int argc, char **argv)
 				memcpy(c->src_mac, src_mac, 6);
 				c->src_mac_set = src_mac_set;
 				c->box_channels = box_channels;
+				c->slave_row = box_row;
 				c->pin_model = pin_model;
 				c->pin_label = pin_label;
 				c->box_pin_spec = box_pin_spec;
@@ -6407,7 +6667,20 @@ int main(int argc, char **argv)
 		pw_loop_update_timer(loop, rate_timer, &first, &interval, false);
 	}
 
+	struct spa_source *store_timer =
+		g_headamp_stores ? pw_loop_add_timer(loop, on_headamp_store_timer, NULL) : NULL;
+	if (store_timer) {
+		struct timespec first = { 0, 200 * 1000000L };
+		struct timespec interval = { 0, 200 * 1000000L };
+		pw_loop_update_timer(loop, store_timer, &first, &interval, false);
+	}
+
 	pw_main_loop_run(g_loop);
+
+	/* BEFORE THE ENGINES CLOSE: the pacers are threads of their own and still run, so a
+	 * slow disk here costs the box nothing. */
+	reac_headamp_stores_close(g_headamp_stores, REAC_HEADAMP_STORE_EXIT_MS);
+	g_headamp_stores = NULL;
 
 	hearing_stop(&g_hear);
 	reac_roster_node_destroy(g_roster_node);
@@ -6415,6 +6688,8 @@ int main(int argc, char **argv)
 	for (int i = 0; i < n_listeners; i++)
 		if (listeners[i].opened)
 			listener_close(&listeners[i], loop);
+	/* After the last engine: a hold lifted over a running one would let it send. */
+	reac_ptab_close(&g_ports);
 
 	pw_main_loop_destroy(g_loop);
 	pw_deinit();

@@ -125,6 +125,7 @@ FAKEPID=$!
 sleep 0.5
 ip link set rej0 up; peer ip link set rbox0 up
 
+free_ports "$CONF" rej0
 HOME="$CONF" REAC_DEBUG=1 "$BIN" >"$LOG" 2>&1 &
 PID=$!
 

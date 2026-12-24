@@ -2,8 +2,8 @@
 # reac-pw — PipeWire-native REAC endpoint, for the Fedora MiniPC target.
 Name:           reac-pw
 # meson.build's project version is the same number; a release tag is v<Version>.
-Version:        1.0.43
-Release:        1%{?dist}
+Version:        1.0.46
+Release:        %{?omx_build}%{!?omx_build:1}%{?dist}
 Summary:        PipeWire-native Roland REAC endpoint (RX source + TX sink + stagebox FSM)
 
 License:        GPL-3.0-or-later
@@ -24,32 +24,38 @@ BuildRequires:  pkgconfig(libspa-0.2)
 # reac_etf_qdisc_stats_read the one counter read; the daemon's copies are gone.
 # >=1.11.0 SINCE 1.0.43: libreac's soname is libreac.so.7 (struct pcap_source grew), and the
 # master, hunt and rx bind to their peer (a second MAC's JOIN no longer re-courts an
-# established box); the tests assert that contract. The ceiling is the next minor.
-BuildRequires:  pkgconfig(libreac) >= 1.11.0
-BuildRequires:  pkgconfig(libreac) < 1.12
+# established box); the tests assert that contract. There is no ceiling.
+# >=1.12.0 SINCE 1.0.44: the pace-code member is pace_code (it was console_field), the width-keyed
+# reac_ctrl_build_config_announce is gone, and so are the REAC_ROLE_STATE_* aliases.
+# >=1.12.0 SINCE the hardware launch (reac-pw#98): the offload install and read, the pacer's
+# launch stamps, and the pacer socket's SO_PRIORITY that puts its frames on the launch queue.
+# >=1.12.3 SINCE 1.0.45: libreac's soname is 1 for good (libreac.so.1, libreac-transport.so.1),
+# so the soname no longer says which release this build needs: the floors below do.
+# >=1.13.0 SINCE 1.0.46: a head-amp command names its box and the pacer starts from a bank, one
+# table for each box; an older header does not compile.
+BuildRequires:  pkgconfig(libreac) >= 1.13.0
 # libreac-transport (2026-09-11-reac-transport-library, 0.5.11): the
 # sockets, SCHED_FIFO pacer, RT threads, VLAN/topology scan, ring and segment lock that used
 # to be built here as src/*.c now come from this package; 0.5.10 and earlier never linked it.
-BuildRequires:  pkgconfig(libreac-transport) >= 1.11.0
-BuildRequires:  pkgconfig(libreac-transport) < 1.12
-# fake_box, the stagebox emulator the whole-binary tests drive (tools/ci-suite.sh): the first libreac release that
-# ships fake_box (libreac-tests 1.7.3), up to the ceiling the libraries above carry
-BuildRequires:  libreac-tests >= 1.7.3
-BuildRequires:  libreac-tests < 1.12
+BuildRequires:  pkgconfig(libreac-transport) >= 1.13.0
+# fake_box, the stagebox emulator the whole-binary tests drive (tools/ci-suite.sh): first shipped in libreac-tests
+# 1.7.3; floored at 1.13.0 with the libraries above, the libreac this daemon is built against.
+BuildRequires:  libreac-tests >= 1.13.0
 # systemd_user_post/_preun/_postun below, and %%{_userunitdir}/%%{_userpresetdir} in
 # %%files -- the RPM now packages its own USER unit (1.0.8, this changelog entry).
 BuildRequires:  systemd-rpm-macros
 Requires:       pipewire
 # `ip` for reac-pw-nm-unmanaged (link up, link monitor).
 Requires:       iproute
-# THE SONAME IS NOT THE FLOOR. rpm generates libreac.so.1()(64bit) from the link and that
-# is all it generates: 0.7.2 carries soname 1 too, satisfies it, and the daemon then dies
-# at exec on an undefined reac_link_* -- the exact 0.6.0 failure the %%description below
-# recounts, one soname later. The version floor has to be written down.
-Requires:       libreac >= 1.11.0
-Requires:       libreac < 1.12
-Requires:       libreac-transport >= 1.11.0
-Requires:       libreac-transport < 1.12
+# tc, for reac-pw-listener: a Listener port's kernel drop at boot and on a replug.
+Requires:       iproute-tc
+# phc2sys, for reac-pw-phc2sys@.service: the hardware launch needs it, audio does not.
+Recommends:     linuxptp
+# THE FLOOR TIES THE INSTALL TO ITS LIBRARY. rpm generates libreac.so.1()(64bit) from the link,
+# and libreac's soname is 1 for every release (owner ruling 2026-12-03), so it no longer says which
+# release is needed: these runtime floors do, at the libreac this daemon is built against. No ceiling.
+Requires:       libreac >= 1.13.0
+Requires:       libreac-transport >= 1.13.0
 %{?systemd_requires}
 
 %description
@@ -65,7 +71,7 @@ carries the virtual-stagebox JOIN/HOLD connection FSM so the node can present
 local inputs to a real Roland master. Built for a Fedora MiniPC running a
 PREEMPT_RT kernel + PipeWire.
 
-Links dynamically against the system libreac (>= 0.8.0), which carries the
+Links dynamically against the system libreac (>= 1.13.0), which carries the
 shared REAC byte-layout core AND, since 0.8.0, the whole CONTROL PLANE — the
 enrolment FSMs, the hunt, the grant and the frame builders behind
 <reac/reac_link.h>. This daemon is sockets, the pacer and PipeWire; it does not
@@ -98,6 +104,20 @@ happily and mis-decodes every downstream frame).
 
 Keep this in step with meson.build's dependency() floor.
 
+%package devel
+Summary:        Facts headers of reac-pw for consumers (head-amp property prefix, protocol numbers)
+BuildArch:      noarch
+# FLOORS ONLY: reac_headamp_prop.h includes <reac/reac_headamp_tx.h> and reac_facts_pw.h the libreac
+# headers; the floor is the libreac the daemon itself is built against.
+Requires:       libreac-devel >= 1.13.0
+Requires:       pkgconf-pkg-config
+
+%description devel
+The public facts headers of reac-pw, installed under %{_includedir}/reac-pw with reac-pw.pc:
+reac_headamp_prop.h (the per-channel head-amp key prefix inside SPA_PROP_params) and the
+headers it includes. A consumer that pins those facts reads them from here instead of from
+a source checkout.
+
 %prep
 %autosetup -n %{name}-%{version}
 
@@ -115,10 +135,10 @@ meson compile -C _build
 %install
 DESTDIR=%{buildroot} meson install -C _build
 # THE RPM OWNS THE UNIT. It ships reac-pw.service, a USER unit that reads the layered
-# ~/.config/reac-pw/ conf; a console that drives reac-pw drives this unit. No /etc/reac-pw:
-# nothing here is host-wide system config, every fact reac_conf.h reads is per-user
-# (%%h/.config/reac-pw/), by design (see reac-pw.env.example, and reac-pw.conf.example for
-# the ONE override file).
+# ~/.config/reac-pw/ conf; a console that drives reac-pw drives this unit. No configuration
+# in /etc/reac-pw: every fact reac_conf.h reads is per-user (%%h/.config/reac-pw/), by design
+# (see reac-pw.env.example, and reac-pw.conf.example for the ONE override file). That
+# directory holds only the list reac-pw-listener writes for the next boot.
 install -D -m0644 packaging/reac-pw.service %{buildroot}%{_userunitdir}/reac-pw.service
 install -D -m0644 packaging/90-reac-pw.preset %{buildroot}%{_userpresetdir}/90-reac-pw.preset
 install -D -m0755 packaging/reac-pw-safe-enable.sh %{buildroot}%{_libexecdir}/reac-pw/reac-pw-safe-enable.sh
@@ -130,6 +150,20 @@ install -D -m0644 packaging/reac-pw.1 %{buildroot}%{_mandir}/man1/reac-pw.1
 install -D -m0755 packaging/reac-pw-nm-unmanaged.sh %{buildroot}%{_prefix}/lib/reac-pw/reac-pw-nm-unmanaged
 install -D -m0644 packaging/reac-pw-nm-unmanaged.service %{buildroot}%{_unitdir}/reac-pw-nm-unmanaged.service
 install -D -m0644 packaging/90-reac-pw-nm-unmanaged.preset %{buildroot}%{_presetdir}/90-reac-pw-nm-unmanaged.preset
+# A LISTENER PORT SENDS NOTHING AFTER A REBOOT OR A REPLUG EITHER: the root half of the
+# kernel drop the daemon installs (the script's header).
+install -D -m0755 packaging/reac-pw-listener.sh %{buildroot}%{_prefix}/lib/reac-pw/reac-pw-listener
+# The interface-name check the two root scripts share, read from beside them.
+install -D -m0644 packaging/reac-pw-ifname.sh %{buildroot}%{_prefix}/lib/reac-pw/reac-pw-ifname.sh
+install -d -m0755 %{buildroot}%{_sysconfdir}/reac-pw
+install -D -m0644 packaging/reac-pw-listener.service %{buildroot}%{_unitdir}/reac-pw-listener.service
+install -D -m0644 packaging/90-reac-pw-listener.preset %{buildroot}%{_presetdir}/90-reac-pw-listener.preset
+install -D -m0644 packaging/70-reac-pw-listener.rules %{buildroot}%{_udevrulesdir}/70-reac-pw-listener.rules
+# THE HARDWARE LAUNCH'S CLOCK (reac-pw#98): a template, enabled per NIC by whoever owns the
+# rig (`systemctl enable --now reac-pw-phc2sys@reac0`), never by a preset: only the operator
+# knows whether ptp4l (AES67) owns that NIC's PHC instead.
+install -D -m0644 packaging/reac-pw-phc2sys@.service %{buildroot}%{_unitdir}/reac-pw-phc2sys@.service
+install -D -m0755 packaging/reac-pw-phc2sys-check.sh %{buildroot}%{_prefix}/lib/reac-pw/reac-pw-phc2sys-check
 
 %check
 # THE NAMESPACE TESTS RUN ONE AT A TIME. Each of them mints a veth pair, a nested network
@@ -177,14 +211,45 @@ meson test -C _build --no-suite load --suite netns --num-processes 1
 %dir %{_prefix}/lib/reac-pw
 %{_prefix}/lib/reac-pw/reac-pw-nm-unmanaged
 %{_unitdir}/reac-pw-nm-unmanaged.service
+%{_prefix}/lib/reac-pw/reac-pw-listener
+%{_prefix}/lib/reac-pw/reac-pw-ifname.sh
+%{_unitdir}/reac-pw-listener.service
+%{_presetdir}/90-reac-pw-listener.preset
+%{_udevrulesdir}/70-reac-pw-listener.rules
+%{_unitdir}/reac-pw-phc2sys@.service
+%{_prefix}/lib/reac-pw/reac-pw-phc2sys-check
 %{_presetdir}/90-reac-pw-nm-unmanaged.preset
+# Generated at run time by reac-pw-listener; owned here for the same reason as the next.
+%dir %{_sysconfdir}/reac-pw
+%ghost %config(missingok,noreplace) %{_sysconfdir}/reac-pw/listeners
 # Generated at run time by reac-pw-nm-unmanaged; owned here so removing the package
 # removes it.
 %ghost %config(missingok,noreplace) %{_sysconfdir}/NetworkManager/conf.d/90-reac-pw.conf
 
+%files devel
+%{_includedir}/reac-pw/reac_facts.h
+%{_includedir}/reac-pw/reac_facts_pw.h
+%{_includedir}/reac-pw/reac_facts_undef.h
+%{_includedir}/reac-pw/reac_headamp_prop.h
+%{_includedir}/reac-pw/reac_headamp_state.h
+%{_datadir}/pkgconfig/reac-pw.pc
+
+%pre
+# An upgrade from a version without reac-pw-listener.service says so to %%post, which cannot
+# tell it from one where the operator disabled the unit.
+if [ $1 -gt 1 ] && [ ! -e %{_unitdir}/reac-pw-listener.service ]; then
+    mkdir -p %{_localstatedir}/lib/rpm-state && : >%{_localstatedir}/lib/rpm-state/reac-pw-listener.new || :
+fi
+
 %post
-# The root service is a SYSTEM unit: its preset enables it on a fresh install.
-%systemd_post reac-pw-nm-unmanaged.service
+# The root services are SYSTEM units: their preset enables them on a fresh install.
+%systemd_post reac-pw-nm-unmanaged.service reac-pw-listener.service
+# %%systemd_post applies a preset on a fresh install only, so a unit an upgrade brings gets
+# its own here. %%posttrans starts it.
+if [ -e %{_localstatedir}/lib/rpm-state/reac-pw-listener.new ]; then
+    rm -f %{_localstatedir}/lib/rpm-state/reac-pw-listener.new
+    systemctl --no-reload preset reac-pw-listener.service >/dev/null 2>&1 || :
+fi
 # NO %%systemd_user_post, SINCE 1.0.19. That macro expands to
 # `systemd-update-helper install-user-units reac-pw.service`, which runs
 # `systemctl --no-reload preset --global reac-pw.service` -- `--global`, not scoped to
@@ -199,9 +264,6 @@ meson test -C _build --no-suite load --suite netns --num-processes 1
 # This package enables the unit for NOBODY, ever, from a scriptlet. The operator runs,
 # once, as the console user (README.md, docs/install/services.md):
 #   systemctl --user enable --now reac-pw
-# Clean up any global enablement a <=1.0.18 reac-pw left behind on THIS host already --
-# harmless (a no-op, exit suppressed) if none exists.
-systemctl --global disable --no-warn reac-pw.service >/dev/null 2>&1 || :
 
 %posttrans
 # THE SAFE AUTO-ENABLE (#104). %%post above enables the unit for nobody, because a
@@ -217,25 +279,60 @@ systemctl --global disable --no-warn reac-pw.service >/dev/null 2>&1 || :
 # The decision lives in the helper so it is tested without an rpm transaction
 # (tests/safe-enable-selects-one-user.sh); `|| :` because a helper never fails an install.
 %{_libexecdir}/reac-pw/reac-pw-safe-enable.sh || :
-# Start the NetworkManager guard once it is enabled (a fresh install); an upgrade
-# restarts it from %%postun.
-if systemctl is-enabled --quiet reac-pw-nm-unmanaged.service 2>/dev/null; then
-    systemctl start reac-pw-nm-unmanaged.service >/dev/null 2>&1 || :
-fi
+# Start the two root services once they are enabled (a fresh install, or an upgrade
+# that brings one); an upgrade restarts a running one from %%postun.
+for u in reac-pw-listener reac-pw-nm-unmanaged; do
+    if systemctl is-enabled --quiet $u.service 2>/dev/null; then
+        systemctl start $u.service >/dev/null 2>&1 || :
+    fi
+done
 
 %preun
 %systemd_user_preun reac-pw.service
-%systemd_preun reac-pw-nm-unmanaged.service
-# On removal, hand every REAC interface back to NetworkManager before the script goes.
+%systemd_preun reac-pw-nm-unmanaged.service reac-pw-listener.service
+# On removal, take every Listener's drop off and hand every REAC interface back to
+# NetworkManager before the scripts go.
 if [ $1 -eq 0 ]; then
+    %{_prefix}/lib/reac-pw/reac-pw-listener --remove || :
     %{_prefix}/lib/reac-pw/reac-pw-nm-unmanaged --remove || :
 fi
 
 %postun
 %systemd_user_postun reac-pw.service
-%systemd_postun_with_restart reac-pw-nm-unmanaged.service
+%systemd_postun_with_restart reac-pw-nm-unmanaged.service reac-pw-listener.service
 
 %changelog
+* Wed Dec 23 2026 Pau Aliagas <linuxnow@gmail.com> - 1.0.46-1
+- The 48 V, pad and gain a client sets are kept over a restart, for the box they were set on.
+- A box plugged in after another no longer gets the 48 V of the first (FreeREAC/libreac#117).
+- A box heard while the master still probes is no refusal (FreeREAC/libreac#120).
+- When the system clock is set back the launch queue is renewed, so the master is not silent
+  until the clock has caught up (FreeREAC/libreac#127).
+- A master whose port is kept silent sends nothing, also while the clock is set back
+  (FreeREAC/libreac#127).
+- The sink steers by the ring it fills, and what the slave role sends is two graph cycles old at
+  the most (FreeREAC/libreac#127).
+- A port that stood aside for a desk stays aside when the desk enrols a stagebox
+  (FreeREAC/libreac#129).
+- A port that is down no longer keeps a thread busy (#178).
+- Packaging: libreac is floored at 1.13.0, at build and at run time.
+
+* Sat Nov 21 2026 Pau Aliagas <linuxnow@gmail.com> - 1.0.45-1
+- The hardware launch where the NIC can take it, held for the daemon's life; the health line names what launches the frames (FreeREAC/reac-pw#102, FreeREAC/reac-pw#139).
+- reac-pw-phc2sys@.service, the hardware launch's clock (FreeREAC/reac-pw#139).
+- A bridge, veth or tun is not a REAC segment: a physical NIC or a VLAN on one (FreeREAC/reac-pw#101, FreeREAC/reac-pw#140).
+- Packaging: libreac is floored at 1.12.3, whose soname is 1 for good (libreac.so.1), at build and at run time.
+
+* Tue Nov 17 2026 Pau Aliagas <linuxnow@gmail.com> - 1.0.44-1
+- New reac-pw-devel package (Debian: reac-pw-dev) with the facts headers consumers pin (#108, #110).
+- Packaging declares floors only on libreac: no consumer ceiling (#111).
+- The source node's follower rate is clamped at the sink's ppm bound, and clamps are counted (#114).
+- The sink and source process callbacks check the stream buffer before reading it, an out-of-bounds fix (#116).
+- The trunk's declared VLANs are minted cold and knocked on (#99, #100).
+- reac-pw's own unit tests for main.c, the sink and the capture node, and the script-audit cuts (#117).
+- reac_ifscan's test fails by name, not SIGSEGV, on a host without the NICs it makes up (#124).
+- A threat model; fuzz checks proven; the shared workflows, commit checker and channel from Open-Mixer (#88, #89, #90, #94, #96).
+
 * Fri Nov 06 2026 Pau Aliagas <linuxnow@gmail.com> - 1.0.43-1
 - Built against libreac 1.11 (libreac.so.7, libreac7): libreac, libreac-transport and
   libreac-tests are declared >= 1.11.0 < 1.12 (libreac-tests keeps its 1.7.3 floor).
