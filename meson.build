@@ -113,7 +113,9 @@ m_dep        = cc.find_library('m', required : false)
 # >=1.12.3 SINCE 1.0.45: libreac's soname is 1 for good, so the floor names the release.
 # >=1.13.0 SINCE 1.0.46: a head-amp command names its box (reac_pacer_headamp_set and
 # reac_headamp_pack take the MAC) and the pacer starts from a bank, one table for each box.
-libreac_dep = dependency('libreac', version : '>=1.13.0', required : true)
+# >=1.14.0 SINCE 1.0.47: reac_downstream_build and reac_decode take the size of the caller's buffer.
+# An older header does not compile.
+libreac_dep = dependency('libreac', version : '>=1.14.0', required : true)
 
 # libreac-transport (2026-09-11-reac-transport-library): the sockets,
 # SCHED_FIFO pacer, RT threads, VLAN/topology scan, ring and segment lock that used to be
@@ -137,7 +139,7 @@ libreac_dep = dependency('libreac', version : '>=1.13.0', required : true)
 # this build allocates one.
 # >=1.10.0 SINCE 1.0.42: reac_etf_qdisc_stats_read's dump walker stops at the bytes recv() returned
 # (an unpadded last message no longer walks the stale buffer); the health line reads through it.
-libreac_transport_dep = dependency('libreac-transport', version : '>=1.13.0', required : true)
+libreac_transport_dep = dependency('libreac-transport', version : '>=1.14.0', required : true)
 
 # A sibling libreac checkout's transport/src — dev-only, for the one spot that needs the
 # door's actual SOURCE rather than its installed header (bench_hotpath's #include trick).

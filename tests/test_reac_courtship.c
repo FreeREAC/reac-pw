@@ -79,7 +79,7 @@ static int step(struct court *c)
 		return -1;                          /* counter must free-run */
 	c->m_counter_next++;
 
-	reac_downstream_build(mf, NULL, 0, REAC_SAMPLES_PER_PKT, counter, M_SRC);
+	reac_downstream_build(mf, sizeof mf, NULL, 0, REAC_SAMPLES_PER_PKT, counter, M_SRC);
 	reac_master_stamp(&c->m, mf, e, idx);
 
 	switch (e) {

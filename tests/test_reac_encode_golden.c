@@ -121,7 +121,7 @@ static uint64_t downstream_corpus(void)
 					float *const *pl = fill(seed++, SCALES[si], nch == 0);
 					uint8_t src[6] = { 0x00, 0x40, 0xab,
 					                   (uint8_t)si, (uint8_t)ci, (uint8_t)(ni * 8 + ti) };
-					int len = reac_downstream_build(frame, pl, nch, NS[ni], CNT[ti], src);
+					int len = reac_downstream_build(frame, sizeof frame, pl, nch, NS[ni], CNT[ti], src);
 					absorb_len((size_t)len);
 					absorb(frame, (size_t)len);
 				}
@@ -209,7 +209,7 @@ int main(void)
 	 * started returning 0 everywhere cannot pass by digesting nothing. */
 	CHK(reac_ctrl_build_upstream_filler(frame, (const uint8_t[6]){0}, (const uint8_t[6]){0},
 	                                    0, REAC_BOX_S1608_IN, NULL, REAC_SAMPLES_PER_PKT) == REACPW_FRAME_LEN(REAC_BOX_S1608_IN));
-	CHK(reac_downstream_build(frame, NULL, 0, REAC_SAMPLES_PER_PKT, 0,
+	CHK(reac_downstream_build(frame, sizeof frame, NULL, 0, REAC_SAMPLES_PER_PKT, 0,
 	                          (const uint8_t[6]){0}) == REAC_FRAME_BYTES);
 
 	if (fails) {

@@ -101,7 +101,7 @@ static int desk_headamp_once(struct reac_hunt *h, const uint8_t src[6], uint64_t
 	reac_master_init(&m, src, NULL, REAC_PKT_RATE_96K);
 	uint8_t f[2048];
 	float *none[1] = { NULL };
-	size_t n = (size_t)reac_downstream_build(f, none, 0, REAC_SAMPLES_PER_PKT, 7, src);
+	size_t n = (size_t)reac_downstream_build(f, sizeof f, none, 0, REAC_SAMPLES_PER_PKT, 7, src);
 	if (n == 0 || reac_master_stamp(&m, f, REAC_M_EMIT_ANNOUNCE, 0) != 0)
 		return -2;
 	int c = reac_hunt_observe(h, f, n, now, NULL);
@@ -195,7 +195,7 @@ static int own_stream(struct reac_hunt *h, const struct reac_own_macs *scr, int 
 		                                   REAC_HEADAMP_PARAM_PHANTOM, 1);
 		float *none[1] = { NULL };
 		uint8_t g[2048];
-		size_t gn = (size_t)reac_downstream_build(g, none, 0, REAC_SAMPLES_PER_PKT, 7, src);
+		size_t gn = (size_t)reac_downstream_build(g, sizeof g, none, 0, REAC_SAMPLES_PER_PKT, 7, src);
 		if (n == 0 || gn == 0 || reac_master_stamp(&m, g, REAC_M_EMIT_ANNOUNCE, 0) != 0)
 			return -1;
 		const uint8_t *fr[2] = { f, g };

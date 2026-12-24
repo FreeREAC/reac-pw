@@ -33,14 +33,16 @@ BuildRequires:  pkgconfig(libspa-0.2)
 # so the soname no longer says which release this build needs: the floors below do.
 # >=1.13.0 SINCE 1.0.46: a head-amp command names its box and the pacer starts from a bank, one
 # table for each box; an older header does not compile.
-BuildRequires:  pkgconfig(libreac) >= 1.13.0
+# >=1.14.0 SINCE 1.0.47: the frame builder and the decoder take the size of the caller's buffer; an
+# older header does not compile.
+BuildRequires:  pkgconfig(libreac) >= 1.14.0
 # libreac-transport (2026-09-11-reac-transport-library, 0.5.11): the
 # sockets, SCHED_FIFO pacer, RT threads, VLAN/topology scan, ring and segment lock that used
 # to be built here as src/*.c now come from this package; 0.5.10 and earlier never linked it.
-BuildRequires:  pkgconfig(libreac-transport) >= 1.13.0
+BuildRequires:  pkgconfig(libreac-transport) >= 1.14.0
 # fake_box, the stagebox emulator the whole-binary tests drive (tools/ci-suite.sh): first shipped in libreac-tests
-# 1.7.3; floored at 1.13.0 with the libraries above, the libreac this daemon is built against.
-BuildRequires:  libreac-tests >= 1.13.0
+# 1.7.3; floored at 1.14.0 with the libraries above, the libreac this daemon is built against.
+BuildRequires:  libreac-tests >= 1.14.0
 # systemd_user_post/_preun/_postun below, and %%{_userunitdir}/%%{_userpresetdir} in
 # %%files -- the RPM now packages its own USER unit (1.0.8, this changelog entry).
 BuildRequires:  systemd-rpm-macros
@@ -54,8 +56,8 @@ Recommends:     linuxptp
 # THE FLOOR TIES THE INSTALL TO ITS LIBRARY. rpm generates libreac.so.1()(64bit) from the link,
 # and libreac's soname is 1 for every release (owner ruling 2026-12-03), so it no longer says which
 # release is needed: these runtime floors do, at the libreac this daemon is built against. No ceiling.
-Requires:       libreac >= 1.13.0
-Requires:       libreac-transport >= 1.13.0
+Requires:       libreac >= 1.14.0
+Requires:       libreac-transport >= 1.14.0
 %{?systemd_requires}
 
 %description
@@ -71,7 +73,7 @@ carries the virtual-stagebox JOIN/HOLD connection FSM so the node can present
 local inputs to a real Roland master. Built for a Fedora MiniPC running a
 PREEMPT_RT kernel + PipeWire.
 
-Links dynamically against the system libreac (>= 1.13.0), which carries the
+Links dynamically against the system libreac (>= 1.14.0), which carries the
 shared REAC byte-layout core AND, since 0.8.0, the whole CONTROL PLANE — the
 enrolment FSMs, the hunt, the grant and the frame builders behind
 <reac/reac_link.h>. This daemon is sockets, the pacer and PipeWire; it does not
@@ -109,7 +111,7 @@ Summary:        Facts headers of reac-pw for consumers (head-amp property prefix
 BuildArch:      noarch
 # FLOORS ONLY: reac_headamp_prop.h includes <reac/reac_headamp_tx.h> and reac_facts_pw.h the libreac
 # headers; the floor is the libreac the daemon itself is built against.
-Requires:       libreac-devel >= 1.13.0
+Requires:       libreac-devel >= 1.14.0
 Requires:       pkgconf-pkg-config
 
 %description devel

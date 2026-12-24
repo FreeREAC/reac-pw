@@ -84,7 +84,7 @@ static void build_and_stamp(const struct reac_master *m, uint8_t *out,
                             enum reac_master_emit emit, int idx,
                             float *const *planar)
 {
-	reac_downstream_build(out, planar, REAC_MAX_CHANNELS, REAC_SAMPLES_PER_PKT, 0x1234, SRC);
+	reac_downstream_build(out, REAC_FRAME_BYTES, planar, REAC_MAX_CHANNELS, REAC_SAMPLES_PER_PKT, 0x1234, SRC);
 	reac_master_stamp(m, out, emit, idx);
 }
 
@@ -415,7 +415,7 @@ int main(void)
 	const struct reac_mode mode = { REAC_SAMPLE_RATE_48K, REAC_MAX_CHANNELS, REAC_SAMPLES_PER_PKT };
 	build_and_stamp(&m, f, REAC_M_EMIT_FILLER, 0, planar);
 	uint8_t s24[REAC_MAX_CHANNELS * REAC_SAMPLES_PER_PKT * REAC_RESOLUTION];
-	int ns = reac_decode(f, REAC_FRAME_BYTES, &mode, s24);
+	int ns = reac_decode(f, REAC_FRAME_BYTES, &mode, s24, sizeof s24);
 	CHK(ns == REAC_SAMPLES_PER_PKT);
 	CHK(REACPW_BE16(f + REAC_TYPED_BLOCK_OFF) == REAC_TYPE_FILLER);        /* FILLER keeps type 00 00 */
 
@@ -781,7 +781,7 @@ int main(void)
 		static const uint8_t src[6] = { 0x00, 0x40, 0xab, 0x00, 0x00, 0x01 };
 		uint8_t frame[REAC_FRAME_BYTES];
 		float *planar[REAC_MAX_CHANNELS] = { 0 };
-		CHK(reac_downstream_build(frame, planar, 0, REAC_SAMPLES_PER_PKT, 0, src) == REAC_FRAME_BYTES);
+		CHK(reac_downstream_build(frame, sizeof frame, planar, 0, REAC_SAMPLES_PER_PKT, 0, src) == REAC_FRAME_BYTES);
 
 		/* the master FSM itself scales purely off fps for both profiles (no 48k
 		 * assumption baked into reac_master_init: cycle_len/chanmap_off/etc are

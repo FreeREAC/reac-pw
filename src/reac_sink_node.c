@@ -569,7 +569,7 @@ static void on_process(void *data)
 				for (int ch = 0; ch < n->channels; ch++)
 					zp[ch] = zero;
 				uint8_t zf[REAC_FRAME_BYTES] = { 0 };
-				reac_downstream_build(zf, zp, n->channels, REAC_SAMPLES_PER_PKT, 0, n->src);
+				reac_downstream_build(zf, sizeof zf, zp, n->channels, REAC_SAMPLES_PER_PKT, 0, n->src);
 				uint32_t put = 0;
 				for (uint32_t i = depth; i < trim_target; i++)
 					if (reac_pacer_submit(&n->pacer, zf, REAC_FRAME_BYTES))
@@ -745,7 +745,7 @@ static void on_process(void *data)
 			} else {
 				/* Encode audio + L2 header; counter/control are stamped by the
 				 * pacer. Counter 0 is a placeholder (overwritten on egress). */
-				reac_downstream_build(frame, planar, n->channels,
+				reac_downstream_build(frame, sizeof frame, planar, n->channels,
 				                      REAC_SAMPLES_PER_PKT, 0, n->src);
 				if (!reac_pacer_submit(&n->pacer, frame, REAC_FRAME_BYTES))
 					atomic_fetch_add_explicit(&n->rt_dropped_frames,

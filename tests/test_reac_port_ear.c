@@ -29,7 +29,7 @@ static size_t desk(uint8_t *f, const uint8_t src[6], int announce)
 	static struct reac_master m;
 	float *none[1] = { NULL };
 	reac_master_init(&m, src, NULL, REAC_PKT_RATE_96K);
-	const size_t n = (size_t)reac_downstream_build(f, none, 0, REAC_SAMPLES_PER_PKT, 7, src);
+	const size_t n = (size_t)reac_downstream_build(f, REAC_FRAME_BYTES, none, 0, REAC_SAMPLES_PER_PKT, 7, src);
 	if (announce)
 		reac_master_stamp(&m, f, REAC_M_EMIT_ANNOUNCE, 0);
 	return n;

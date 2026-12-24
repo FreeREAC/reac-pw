@@ -120,7 +120,7 @@ int main(void)
 				chbuf[ch][s] = (ch == SINE_CH) ? v : 0.0f;
 		}
 
-		int len = reac_downstream_build(frame, planar, REAC_MAX_CHANNELS,
+		int len = reac_downstream_build(frame, sizeof frame, planar, REAC_MAX_CHANNELS,
 		                        REAC_SAMPLES_PER_PKT, 0x1234, src);
 		CHK(len == REAC_FRAME_BYTES);
 		if (fr == 0) {
@@ -239,7 +239,7 @@ int main(void)
 	for (int ch = 0; ch < REAC_MAX_CHANNELS; ch++)
 		for (int s = 0; s < REAC_SAMPLES_PER_PKT; s++)
 			chbuf[ch][s] = (float)ch / 64.0f - 0.3f;
-	reac_downstream_build(frame, planar, REAC_MAX_CHANNELS, REAC_SAMPLES_PER_PKT, 0x1234, src);
+	reac_downstream_build(frame, sizeof frame, planar, REAC_MAX_CHANNELS, REAC_SAMPLES_PER_PKT, 0x1234, src);
 	float dc_err = 0.0f;
 	for (int ch = 0; ch < REAC_MAX_CHANNELS; ch++) {
 		float got[REAC_SAMPLES_PER_PKT];
@@ -383,9 +383,9 @@ int main(void)
 	 * reac_master's pace_code) change between a 48 kHz (M-200/M-300) and a
 	 * 96 kHz (M-5000) emission. Pin that here so a future change cannot
 	 * silently reintroduce a fabricated 1494-byte emit. */
-	CHK(reac_downstream_build(frame, planar, REAC_MAX_CHANNELS, REAC_SAMPLES_PER_PKT,
+	CHK(reac_downstream_build(frame, sizeof frame, planar, REAC_MAX_CHANNELS, REAC_SAMPLES_PER_PKT,
 	                  0x0001, src) == REAC_FRAME_BYTES);   /* stands in for m200 @48k */
-	CHK(reac_downstream_build(frame, planar, REAC_MAX_CHANNELS, REAC_SAMPLES_PER_PKT,
+	CHK(reac_downstream_build(frame, sizeof frame, planar, REAC_MAX_CHANNELS, REAC_SAMPLES_PER_PKT,
 	                  0x0002, src) == REAC_FRAME_BYTES);   /* stands in for m5000 @96k:
 	                                                        * reac_downstream_build takes no
 	                                                        * mixer/profile input at
