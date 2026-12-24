@@ -59,8 +59,8 @@ pw-cli info 0 >/dev/null 2>&1 || {
 # The peer end is another host, up and silent: an empty wire with carrier.
 unshare -n -m bash -c 'mount -t sysfs sysfs /sys 2>/dev/null; exec sleep 900' &
 NSPID=$!
-for i in $(seq 20); do nsenter -t $NSPID -n -m true 2>/dev/null && break; sleep 0.1; done
-nsenter -t $NSPID -n -m true 2>/dev/null || {
+for i in $(seq 100); do [ "$(cat /proc/$NSPID/comm 2>/dev/null)" = sleep ] && break; sleep 0.1; done
+[ "$(cat /proc/$NSPID/comm 2>/dev/null)" = sleep ] || {
 	echo "SKIP: no nested network+mount namespace for the peer end"; exit 77; }
 in_peer="nsenter -t $NSPID -n -m"
 ip link add nsx0 type veth peer name nsxb0 || exit 90
