@@ -26,8 +26,9 @@ static const uint8_t BCAST[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
 static struct reac_own_macs own;
 
 /* The size of every buffer here, which is what libreac asks for. REAC_FRAME_BYTES would tie the test to
- * the real protocol: the copy finder changes that number here and not in libreac. */
-#define ROOM 2048
+ * the real protocol: the copy finder changes that number here and not in libreac. It makes up frames far
+ * longer than a real one, and each has to fit. */
+#define ROOM 8192
 
 static size_t desk(uint8_t f[ROOM], const uint8_t src[6], int announce)
 {
