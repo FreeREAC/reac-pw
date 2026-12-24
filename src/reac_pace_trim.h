@@ -147,8 +147,8 @@ struct reac_pace_trim {
  *                 hardware clock the discipline admits (admitted != 0) or one the host
  *                 clock times (host_timed != 0), whose speed IS the pacer's own
  *   designation   the operator did not designate some OTHER device as the reference
- *                 (designated_elsewhere == 0): a stagebox fed from a house clock must
- *                 keep the pace, and then the ring needs the resampler.
+ *                 (designated_elsewhere == 0): the designated one must keep the pace, and
+ *                 then the ring needs the resampler.
  *
  * post: 1 only when every condition holds. */
 static inline int reac_pace_trim_want(int master, int following, int knobs_on, int audio,
