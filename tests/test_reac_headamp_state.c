@@ -46,6 +46,7 @@
 #include <reac/reac.h>
 #include <reac/reac_ctrl.h>
 #include <reac/reac_encode.h>
+#include "reac_libreac_sizes.h"   /* one step only: the calls pass the size of the buffer */
 #include <spa/param/props.h>
 #include <spa/pod/builder.h>
 
@@ -116,7 +117,7 @@ static void bare_pacer_headamp_init(struct reac_pacer *p)
  * carries. Returns 1 when a record was stamped. */
 static int emit_filler(struct reac_pacer *p, uint8_t *frame, uint16_t counter)
 {
-	CHK(reac_downstream_build(frame, NULL, 0, REAC_SAMPLES_PER_PKT, counter, p->src)
+	CHK(reac_downstream_build(frame, REAC_FRAME_BYTES, NULL, 0, REAC_SAMPLES_PER_PKT, counter, p->src)
 	    == REAC_FRAME_BYTES);
 	if (!p->headamp.active && !p->headamp.replay_width)
 		return 0;

@@ -12,6 +12,7 @@
 #include <reac/reac_arbitration.h>
 #include <reac/reac_ctrlblk.h>
 #include <reac/reac_encode.h>
+#include "reac_libreac_sizes.h"   /* one step only: the calls pass the size of the buffer */
 #include <reac/reac_hunt.h>
 #include <reac/reac_master.h>
 
@@ -57,12 +58,12 @@ static int stream(struct reac_hunt *h, const struct reac_own_macs *scr, const ui
 		float *none[1] = { NULL };
 		size_t rn = reac_ctrl_build_headamp(rec, BCAST, src, 0x30, REACPW_S1608_HEADAMP_BASE,
 		                                    REAC_HEADAMP_PARAM_PHANTOM, 1);
-		size_t an = (size_t)reac_downstream_build(ann, none, 0, REAC_SAMPLES_PER_PKT, 7, src);
+		int an = reac_downstream_build(ann, sizeof ann, none, 0, REAC_SAMPLES_PER_PKT, 7, src);
 
-		if (rn == 0 || an == 0 || reac_master_stamp(&m, ann, REAC_M_EMIT_ANNOUNCE, 0) != 0)
+		if (rn == 0 || an <= 0 || reac_master_stamp(&m, ann, REAC_M_EMIT_ANNOUNCE, 0) != 0)
 			return -1;
 		const uint8_t *frame[2] = { rec, ann };
-		const size_t len[2] = { rn, an };
+		const size_t len[2] = { rn, (size_t)an };
 		for (int i = 0; i < 2; i++) {
 			enum reac_own_echo e = scr ? reac_own_echo_screen(scr, &w->said, frame[i], len[i])
 			                           : REAC_OWN_ECHO_NONE;

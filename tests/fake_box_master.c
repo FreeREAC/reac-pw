@@ -42,6 +42,7 @@
 #include <reac/reac.h>
 #include <reac/reac_ctrlblk.h>
 #include <reac/reac_decode.h>
+#include "reac_libreac_sizes.h"   /* one step only: the calls pass the size of the buffer */
 #include <reac/reac_master.h>
 #include <reac/reac_sample.h>
 #include <reac/reac_upstream.h>
@@ -375,7 +376,7 @@ static void ear_ingest(struct ear *e, const uint8_t *f, size_t n, const uint8_t 
 
 	/* THE AUDIO, through the same decoder the daemon's own capture path uses. */
 	static uint8_t s24[REAC_MAX_CHANNELS * REAC_SAMPLES_PER_PKT * REAC_RESOLUTION];
-	int ns = reac_decode(f, REAC_FRAME_BYTES, mode, s24);
+	int ns = reac_decode(f, REAC_FRAME_BYTES, mode, s24, sizeof s24);
 	if (ns < 0) {
 		e->rx_bad_decode++;
 	} else {

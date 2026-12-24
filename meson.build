@@ -115,6 +115,15 @@ m_dep        = cc.find_library('m', required : false)
 # reac_headamp_pack take the MAC) and the pacer starts from a bank, one table for each box.
 libreac_dep = dependency('libreac', version : '>=1.13.0', required : true)
 
+# ONE STEP ONLY, goes out with src/reac_libreac_sizes.h. libreac 1.14.0 refuses to stand beside a reac-pw older than
+# 1.0.47, because that one calls it without the size of its buffers. A 1.0.47 built with an older libreac would do the
+# same and be let in, so it is not built.
+if meson.project_version().version_compare('>=1.0.47') and libreac_dep.version().version_compare('<1.14.0')
+  error('reac-pw ' + meson.project_version() + ' needs libreac 1.14.0 or later, found ' + libreac_dep.version() +
+        '. To release this version before libreac 1.14.0, first move the number that libreac refuses ' +
+        '(its spec, its debian/control and its test).')
+endif
+
 # libreac-transport (2026-09-11-reac-transport-library): the sockets,
 # SCHED_FIFO pacer, RT threads, VLAN/topology scan, ring and segment lock that used to be
 # compiled here as src/*.c now live in this library, unchanged. # -- a machine without pkgconfig(libreac-transport) simply fails to configure, same as any
