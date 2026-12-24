@@ -18,7 +18,7 @@
 # Exit: 0 green, 1 red (frames lost, never established, or the link fell out of ESTABLISHED), 2 not measured (no cable,
 # not root, a tool missing, the probe lost frames itself).
 set -u
-A='' B='' SECS=600 USERN=${SUDO_USER:-} OUT= VETH=0 BLIP=0
+A='' B='' VIRT='' SECS=600 USERN=${SUDO_USER:-} OUT= VETH=0 BLIP=0
 FAKE=${FAKE_BOX:-/usr/libexec/libreac/tests/fake_box}
 BIN=$(command -v reac-pw || echo /usr/bin/reac-pw)
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -40,7 +40,7 @@ pgrep -x reac-pw >/dev/null && nm "a reac-pw is running on this machine; stop it
 for n in cable-a cable-b; do ip netns list | grep -qw "$n" && nm "netns $n exists (a run in progress, or a stale one: ip netns del $n)"; done
 
 if [ $VETH = 1 ]; then
-	A=cable-veth-a B=cable-veth-b
+	A=cable-veth-a B=cable-veth-b VIRT=REAC_IFACES_ALLOW_VIRTUAL=cable-veth-a   # reac-pw leaves a veth alone unless told
 	ip link add $A type veth peer name $B || nm "cannot make a veth pair"
 else
 	[ -n "$A" ] && [ -n "$B" ] || nm "name the two ports: -a PORT -b PORT"
@@ -79,7 +79,7 @@ PIDS="$PIDS $!"
 sleep 1
 # THE HEARING END, as the console user: a private PipeWire, an EMPTY home (nothing pins a role: the wire is hunted)
 ip netns exec cable-a setpriv --reuid="$USERN" --regid="$USERN" --init-groups \
-	env -i PATH=/usr/bin:/bin HOME="$RT/home" XDG_RUNTIME_DIR="$RT" PIPEWIRE_RUNTIME_DIR="$RT" REAC_DEBUG=1 BIN="$BIN" \
+	env -i PATH=/usr/bin:/bin HOME="$RT/home" XDG_RUNTIME_DIR="$RT" PIPEWIRE_RUNTIME_DIR="$RT" REAC_DEBUG=1 BIN="$BIN" $VIRT \
 	bash -c 'pipewire >"$XDG_RUNTIME_DIR/pw.log" 2>&1 &
 	         for i in $(seq 40); do pw-cli info 0 >/dev/null 2>&1 && break; sleep 0.2; done
 	         pw-cli info 0 >/dev/null 2>&1 || { echo "no private PipeWire"; exit 2; }
