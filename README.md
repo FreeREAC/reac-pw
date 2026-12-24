@@ -22,8 +22,8 @@ role properties, and `main()`. The REAC byte layout, the cdea/cfea control
 plane, the master and slave establishment FSMs, and the transport underneath
 them (sockets, the lock-free ring, the cadence pacer, interface/VLAN scanning)
 all live in [libreac](https://github.com/FreeREAC/libreac) and
-libreac-transport, both at `>= 1.7.0`; reac-pw links against them rather than
-reimplementing any of it.
+libreac-transport; reac-pw links against them rather than reimplementing any of
+it. The release it needs stands in `meson.build`.
 
 Target: Fedora + PipeWire 1.4.
 
@@ -48,8 +48,8 @@ sudo apt update
 sudo apt install reac-pw
 ```
 
-`reac-pw` needs `libreac >= 1.7.0` (the REAC control plane) and `libreac-transport >= 1.7.0` (the
-sockets, pacer, real-time threads and VLAN transport). The package sets the file capabilities
+`reac-pw` needs `libreac` (the REAC control plane) and `libreac-transport` (the sockets, pacer, real-time
+threads and VLAN transport); the package asks for the release it was built with. The package sets the file capabilities
 the daemon needs (`cap_net_raw,cap_net_admin,cap_sys_nice`), so it runs without root.
 
 **Enabling the service — automatic for one logged-in user, otherwise a manual, per-user step.** The package installs
