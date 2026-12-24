@@ -65,18 +65,21 @@ for seed in "${SEEDS[@]}"; do
 		verdict FAIL 1; }
 	meson test -C "$bld" --no-rebuild --no-suite netns --no-suite load \
 		>"$WORK/test-$seed.log" 2>&1
-	python3 - "$bld/meson-logs/testlog.json" "$seed" >>"$FAILED" <<'PY'
+	python3 - "$bld/meson-logs/testlog.json" "$seed" "$WORK" >>"$FAILED" <<'PY'
 import json, sys
 for line in open(sys.argv[1]):
     r = json.loads(line)
     if r["result"] not in ("OK", "SKIP", "EXPECTEDFAIL"):
         # "reac-pw / reac_tx" (meson <1.8) or "reac-pw:reac_tx" (newer): the bare test name
-        print(r["name"].split(" / ")[-1].split(":")[-1], sys.argv[2])
+        name = r["name"].split(" / ")[-1].split(":")[-1]
+        print(name, sys.argv[2])
+        with open(f"{sys.argv[3]}/said-{name}-{sys.argv[2]}.txt", "w") as said:
+            said.write(f'{r["result"]} after {r["duration"]:.1f} s\n{r.get("stdout", "")}{r.get("stderr", "")}')
 PY
 	echo "seed $seed: $(awk -v s="$seed" '$2 == s' "$FAILED" | wc -l) test(s) red against the perturbed set"
 done
 
-python3 - "$DEBT" "$FAILED" <<'PY'
+python3 - "$DEBT" "$FAILED" "$WORK" <<'PY'
 import re, sys
 debt, ceiling = {}, None
 for line in open(sys.argv[1]):
@@ -95,6 +98,10 @@ bad = 0
 for name in sorted(set(red) - set(debt)):
     print(f"NEW COPY: {name} goes red against the perturbed protocol (seed {', '.join(red[name])}) "
           "and is not in tests/facts-perturb-debt.txt - a number it uses is spelled, not read")
+    # ITS OWN WORDS, because a red is a copy only if the line that failed reads a number: a
+    # test that fell over its own time limit looks the same from here.
+    for line in open(f"{sys.argv[3]}/said-{name}-{red[name][0]}.txt").read().splitlines()[-12:]:
+        print(f"    {line}")
     bad = 1
 for name in sorted(set(debt) - set(red)):
     print(f"STALE DEBT: {name} passes under every seed - remove its line (the list only shrinks)")
