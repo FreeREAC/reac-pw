@@ -17,9 +17,9 @@
 # namespaces through AppArmor, and a user namespace may not autoload a kernel module, so
 # veth, dummy, 8021q and sch_etf are loaded here, by name, before any test asks for them.
 #
-# libreac IS THE PUBLISHED PACKAGE, AND ITS SOURCE RIDES BESIDE IT. `dnf builddep packaging/reac-pw.spec`
+# libreac IS THE PUBLISHED PACKAGE, AND ITS SOURCE RIDES BESIDE IT. tests/on-installed-libreac.sh
 # installs libreac-devel, libreac-transport-devel and libreac-tests (the far end several tests
-# drive, fake_box) from the OpenMixer channel at the floor the spec declares; that is what
+# drive, fake_box) from the FreeREAC channel at the floor the spec declares; that is what
 # reac-pw is built and linked against, and nothing of libreac is built here. libreac's SOURCE
 # is also cloned, pinned by commit, to ../libreac: tests/reac-code-conformance.py joins it to
 # require that every code libreac declares is emitted somewhere.
@@ -95,30 +95,22 @@ jobs:
           docker run --rm --privileged \
             -v "$GITHUB_WORKSPACE/..:/w" -w /w/"$(basename "$GITHUB_WORKSPACE")" \
             fedora:45 bash -euxo pipefail -c '
-              dnf install -y -q --setopt=install_weak_deps=False \
-                gcc make git meson ninja-build pkgconf-pkg-config python3 python3-pyyaml dnf5-plugins \
-                pipewire pipewire-devel pipewire-utils wireplumber \
-                iproute iproute-tc tcpdump libcap procps-ng util-linux which findutils \
-                diffutils gawk sed grep coreutils rsync
+              dnf install -y -q --setopt=install_weak_deps=False git tar
               git config --global --add safe.directory "*"
-              # the FreeREAC channel (canonical for the REAC packages), then everything the spec BuildRequires:
-              # libreac, libreac-transport, libreac-tests
+              # the FreeREAC channel (canonical for the REAC packages): libreac, libreac-transport, libreac-tests
               dnf install -y --setopt=retries=10 https://freereac.github.io/rpm/freereac-release.noarch.rpm
               dnf -y --setopt=skip_if_unavailable=False makecache --repo freereac --repo freereac-noarch
-              dnf builddep -y --setopt=retries=10 packaging/reac-pw.spec
-              tools/ci-suite.sh build-ci ../reac-protocol
               # THE TARBALL THE RPM IS BUILT FROM, CHECKED THE WAY THE RPM CHECKS IT.
               # The release builds its source tarball with `git archive`, so only committed
-              # files reach the spec %check. Everything above runs in the checkout, which
+              # files reach the spec %check. Everything below runs in the checkout, which
               # also holds untracked files; this extracts the archive of HEAD and runs the
-              # first half of the spec %check on it (the namespace half already ran above,
-              # in-tree).
+              # first half of the spec %check on it (the namespace half runs below, in-tree),
+              # through the entrance the CI of libreac calls too. It installs what all of this needs.
               REPO=$PWD
               T=$(mktemp -d)
               git archive --prefix=reac-pw-test/ HEAD | tar -x -C "$T"
-              (cd "$T"/reac-pw-test &&
-               meson setup _build >/dev/null &&
-               meson test -C _build --no-suite netns --no-suite load --print-errorlogs)
+              "$T"/reac-pw-test/tests/on-installed-libreac.sh
+              tools/ci-suite.sh build-ci ../reac-protocol
               # THE REALTIME-CALLBACK BAD-BUFFER TESTS, SANITIZED. Everywhere above they run
               # without a sanitizer (the spec has no libasan); here, once, a read past a plane
               # is an AddressSanitizer report.
