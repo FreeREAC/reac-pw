@@ -88,8 +88,8 @@ pw-cli info 0 >/dev/null 2>&1 || { echo "SKIP: no private PipeWire in this names
 unshare -n -m bash -c 'mount -t sysfs sysfs /sys 2>/dev/null; exec sleep 900' &
 NSPID=$!
 in_peer="nsenter -t $NSPID -n -m"
-for i in $(seq 20); do $in_peer true 2>/dev/null && break; sleep 0.1; done
-$in_peer true 2>/dev/null || { echo "SKIP: no nested network+mount namespace for the peer end"; exit 77; }
+for i in $(seq 100); do [ "$(cat /proc/$NSPID/comm 2>/dev/null)" = sleep ] && break; sleep 0.1; done
+[ "$(cat /proc/$NSPID/comm 2>/dev/null)" = sleep ] || { echo "SKIP: no nested network+mount namespace for the peer end"; exit 77; }
 ip link add hk0 type veth peer name hkb0 || exit 90
 ip link set hkb0 netns $NSPID || exit 90
 ip link set hk0 up; $in_peer ip link set hkb0 up
