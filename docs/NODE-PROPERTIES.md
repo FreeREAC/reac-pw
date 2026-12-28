@@ -65,7 +65,7 @@ yields the shape, the address, the travel, what is asserted, and why a write was
 | `reac.headamp.caps` | `phantom,pad,sens` | the capability tokens a client builds its rows from |
 | `reac.headamp.base` | decimal, or `none` | the box's announced chassis strap — the wire address of its first input |
 | `reac.headamp.sens.max` | decimal (`55`) | the top step of the sens travel. A client renders the range it receives; a model with a different travel needs no new client |
-| `reac.headamp.asserted` | `ch:param=value,...`, `""` when nothing is set | the cells **this daemon** sends the box that is there, the stored and the configured ones too, `param` being `0` phantom, `1` pad, `2` sens |
+| `reac.headamp.asserted` | `ch:param=value,...`, `""` when nothing is set | the cells **this daemon** sends the box that is there, the stored and the configured ones too. A cell just written is absent until a frame that really left carried it, about 0.4 s; when that frame was lost the cell is sent again. `param` is `0` phantom, `1` pad, `2` sens |
 | `reac.headamp.state` | `applied` \| `unavailable` | whether this segment has preamps reac-pw can address at all |
 | `reac.headamp.refused` | `none` \| `no-box` \| `box-master` \| `no-base` \| `bad-key` \| `out-of-range` | why a write does not reach the wire |
 | `omx.caps` | a JSON object, `""` with no box | the box's preamps in the console's node-capabilities format: its key and model, the number of inputs, the capture node they arrive on, and the range of phantom, pad and gain in dB. A box with no outputs has it on its capture node |
