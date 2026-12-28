@@ -5,8 +5,9 @@
  *
  * The sink node applies PipeWire's SPA_PROP volume/mute to the graph PCM before
  * it is encoded onto the REAC downstream, so a standard controller (wpctl,
- * pavucontrol, WirePlumber channelVolumes) actually attenuates the box outputs —
- * the raw pw_filter has no audioadapter, so nothing else would.
+ * pavucontrol, WirePlumber channelVolumes) actually attenuates the box outputs.
+ * The stream's own adapter could do it too, so it is told to show the volume and apply
+ * none (sink_tell_adapter): a volume is applied once, here.
  *
  * Volume SCALE: the value is a LINEAR amplitude multiplier, exactly as
  * SPA_PROP_channelVolumes is defined ("one (linear) volume per channel, 0.0 is

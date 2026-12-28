@@ -34,6 +34,7 @@
 #include <reac/transport/reac_pacer.h>
 #include "reac_gain.h"
 #include "reac_rt_planes.h"   /* what the RT callback may trust about a buffer */
+#include <spa/utils/result.h>
 #include <spa/node/io.h>   /* struct spa_io_rate_match + SPA_IO_RateMatch */
 #include "reac_headamp_prop.h"   /* live head-amp control parse */
 #include "reac_headamp_state.h"  /* the head-amp door's READ side: asserted + refusal */
@@ -717,8 +718,8 @@ static void on_process(void *data)
 			 * controller's latest target so a volume/mute move glides instead of
 			 * clicking. reac_gain_ramp_block is pure (no atomic/alloc/syscall);
 			 * we only load the target atomic (relaxed) and carry chan_cur. This
-			 * is the defense-in-depth so wpctl/desktop volume attenuates the box
-			 * DAC even though the raw filter has no audioadapter. */
+			 * is the only volume between the graph and the box: the adapter's
+			 * applies none (sink_tell_adapter). */
 			for (int c = 0; c < n->channels; c++) {
 				float target = atomic_load_explicit(&n->chan_target[c],
 				                                     memory_order_relaxed);
@@ -850,6 +851,38 @@ static uint32_t sink_build_params(struct reac_sink_node *n, struct spa_pod_build
 	return 5;
 }
 
+/* ONE VOLUME, AND IT IS OURS. PipeWire's adapter in front of this stream has a volume of
+ * its own, takes the same Props and is what a controller reads first. So it is told the
+ * volume to show, and softVolumes of 1, which it applies in place of the one it shows.
+ * Ours glides (reac_gain.h); the adapter's would step.
+ *
+ * PRE:  MAIN LOOP; the stream is connected. A connect makes a new adapter, so this follows
+ *       every connect.
+ * POST: the adapter shows chan_vol and muted, and its own gain is 1. Called from inside
+ *       on_param_changed it replaces the object being set: the adapter drops that one. */
+static void sink_tell_adapter(struct reac_sink_node *n)
+{
+	float vols[REAC_MAX_CHANNELS], unity[REAC_MAX_CHANNELS];
+	for (int c = 0; c < n->channels; c++) {
+		vols[c] = n->chan_vol[c];
+		unity[c] = 1.0f;
+	}
+	uint8_t buf[1024];
+	struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof buf);
+	int res = pw_stream_set_param(n->stream, SPA_PARAM_Props, spa_pod_builder_add_object(&b,
+		SPA_TYPE_OBJECT_Props, SPA_PARAM_Props,
+		SPA_PROP_volume,         SPA_POD_Float(1.0f),
+		SPA_PROP_mute,           SPA_POD_Bool(n->muted),
+		SPA_PROP_channelVolumes, SPA_POD_Array(sizeof(float), SPA_TYPE_Float,
+		                                       n->channels, vols),
+		SPA_PROP_softMute,       SPA_POD_Bool(false),
+		SPA_PROP_softVolumes,    SPA_POD_Array(sizeof(float), SPA_TYPE_Float,
+		                                       n->channels, unity)));
+	if (res < 0)
+		pw_log_warn("reac:playback — the volume could not be given to the adapter: %s",
+		            spa_strerror(res));
+}
+
 /* Push the current per-channel gain (mute folded in) to the RT thread and
  * re-advertise the Props so controllers see the live state. MAIN LOOP only. */
 static void sink_publish(struct reac_sink_node *n)
@@ -860,6 +893,7 @@ static void sink_publish(struct reac_sink_node *n)
 	}
 	if (!n->stream)
 		return;
+	sink_tell_adapter(n);
 	uint8_t buf[2048];
 	struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof buf);
 	const struct spa_pod *params[5];
@@ -946,8 +980,11 @@ static enum reac_headamp_refuse sink_headamp_capability(struct reac_sink_node *n
 /* MAIN LOOP: a controller changed our node params. We only care about node-global
  * Props (port_data == NULL). Parse volume / mute / channelVolumes and re-publish.
  * channelVolumes is authoritative per-channel; a bare `volume` scalar sets all
- * channels (so both a mono and a per-channel controller work, with no double
- * count). Values are linear (reac_gain.h); negatives clamp to silence. */
+ * channels (so both a mono and a per-channel controller work). Values are linear
+ * (reac_gain.h); negatives clamp to silence.
+ *
+ * POST: chan_vol is the whole gain of each output and what every Props object says of it:
+ *       the adapter, handed this same object, does not apply it too (sink_tell_adapter). */
 static void sink_door_assert(struct reac_sink_node *n, const struct spa_pod *param);
 
 static void on_param_changed(void *data, uint32_t id, const struct spa_pod *param)
@@ -988,6 +1025,10 @@ static void on_param_changed(void *data, uint32_t id, const struct spa_pod *para
 			                          chanvols, REAC_MAX_CHANNELS);
 			if (nchv > 0)
 				have_chanvol = true;
+			break;
+		case SPA_PROP_softMute:
+		case SPA_PROP_softVolumes:
+			changed = true;   /* the adapter's own gain: sink_publish puts it back to 1 */
 			break;
 		default:
 			break;
@@ -1615,6 +1656,7 @@ static int sink_reconnect_rate(struct reac_sink_node *n, int hz)
 			            "sink is disconnected until the next box/format event", prev_hz);
 	}
 	atomic_store_explicit(&n->rate_reconnecting, 0, memory_order_relaxed);
+	sink_tell_adapter(n);
 
 	/* link/box/disco properties live on the stream object across a same-
 	 * object disconnect+connect (unlike sink_open_filter's destroy+recreate,
@@ -2480,6 +2522,9 @@ static int sink_open_filter(struct reac_sink_node *n, const char *label)
 			/* NO node.rate: on a filter that was a REQUEST for the graph to run at
 			 * the REAC rate, which an RME-driven graph refuses. The rate that matters
 			 * is the one in our FORMAT, which the adapter resamples from. */
+			/* NO SESSION MANAGER PUTS AN OLD VOLUME BACK: these are the outputs of a
+			 * stage box, they start at unity. */
+			"state.restore-props", "false",
 			/* Correct-at-(re)build badge props: seeded to the "probing/
 			 * none/0x0" baseline and immediately re-stamped from the pacer below.
 			 * Kept live by sink_publish_link_props on the 200 ms log-timer. */
@@ -2562,6 +2607,7 @@ static int sink_open_filter(struct reac_sink_node *n, const char *label)
 		n->stream = NULL;
 		return -1;
 	}
+	sink_tell_adapter(n);
 
 	/* reac-playback IS THE DOOR AGAIN. A reac-capture that carried it while this node
 	 * was missing (a box with no outputs never gets here; a playback node that failed
