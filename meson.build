@@ -874,6 +874,15 @@ test('reac_listener_port_sends_nothing',
   args : [reac_pw_exe, courtship_probe, files('packaging/reac-pw-listener.sh')],
   timeout : 420)
 
+# The hold is the card's, not the name's: a rename in the window, a conf that starts to ignore
+# the card, and what a killed daemon left.
+test('reac_listener_hold_follows_the_card',
+  find_program('tests/listener-hold-follows-the-card.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [reac_pw_exe],
+  timeout : 120)
+
 # The root half on its own: the list, the drop and the mark over a replug, a release, a
 # removal and a damaged list.
 test('reac_listener_survives_a_replug',

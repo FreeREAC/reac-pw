@@ -86,10 +86,14 @@ int reac_port_block_set(int ifindex, enum reac_port_block which, int on)
 	if (ifindex <= 0)
 		return -ENODEV;
 	if (!on) {
+		/* Asked first: the delete goes by the place, and somebody else's filter may be
+		 * in it. No filter, no hook or no netdev: there is nothing to take off. */
+		const int is = reac_port_block_read(ifindex, which, NULL);
+		if (is <= 0)
+			return is == -ENODEV ? 0 : is;
 		filter_init(&r, RTM_DELTFILTER, NLM_F_ACK, ifindex, which);
 		int rc = reac_nl_talk(&r, r.nh.nlmsg_len, 0, buf, sizeof buf, NULL);
-		/* No filter, no hook or no netdev: there is nothing to take off. The answer
-		 * is checked by reading, because EINVAL is also what a refusal looks like. */
+		/* Checked by reading: something else may have taken it off in between. */
 		if (rc != 0 && reac_port_block_read(ifindex, which, NULL) <= 0)
 			return 0;
 		return rc;

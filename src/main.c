@@ -5679,6 +5679,7 @@ static void hearing_ports_see(struct hearing *h, uint64_t now)
 			reac_ptab_see(&g_ports, e->name, now);
 	}
 	reac_ptab_see_declared(&g_ports, now);
+	reac_ptab_settle(&g_ports);
 }
 
 static void hearing_rehear(struct hearing *h, const char *seg, const char *why, uint64_t now)
