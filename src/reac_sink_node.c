@@ -63,7 +63,6 @@
 
 #include <reac/reac.h>
 #include <reac/reac_encode.h>  /* reac_downstream_build — libreac owns the frame layout */
-#include "reac_libreac_sizes.h"   /* one step only: the calls pass the size of the buffer */
 #include <reac/reac_ports.h>   /* the head-amp base law: strap byte 7 x 0x10 (0.5.5) */
 #include <pipewire/pipewire.h>
 #include <pipewire/stream.h>

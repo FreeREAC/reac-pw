@@ -9,7 +9,7 @@
 # and links against the system libpipewire-0.3 / libspa-0.2 (Fedora pipewire-devel).
 
 project('reac-pw', 'c',
-  version: '1.0.46',
+  version: '1.0.47',
   license : 'GPL-3.0-or-later',
   default_options : ['c_std=c11', 'warning_level=2', 'buildtype=debugoptimized'])
 
@@ -113,16 +113,9 @@ m_dep        = cc.find_library('m', required : false)
 # >=1.12.3 SINCE 1.0.45: libreac's soname is 1 for good, so the floor names the release.
 # >=1.13.0 SINCE 1.0.46: a head-amp command names its box (reac_pacer_headamp_set and
 # reac_headamp_pack take the MAC) and the pacer starts from a bank, one table for each box.
-libreac_dep = dependency('libreac', version : '>=1.13.0', required : true)
-
-# ONE STEP ONLY, goes out with src/reac_libreac_sizes.h. libreac 1.14.0 refuses to stand beside a reac-pw older than
-# 1.0.47, because that one calls it without the size of its buffers. A 1.0.47 built with an older libreac would do the
-# same and be let in, so it is not built.
-if meson.project_version().version_compare('>=1.0.47') and libreac_dep.version().version_compare('<1.14.0')
-  error('reac-pw ' + meson.project_version() + ' needs libreac 1.14.0 or later, found ' + libreac_dep.version() +
-        '. To release this version before libreac 1.14.0, first move the number that libreac refuses ' +
-        '(its spec, its debian/control and its test).')
-endif
+# >=1.14.0 SINCE 1.0.47: reac_downstream_build and reac_decode take the size of the caller's buffer, and struct
+# reac_ring grew, so an older header does not compile and a program built with one must not run with this one.
+libreac_dep = dependency('libreac', version : '>=1.14.0', required : true)
 
 # libreac-transport (2026-09-11-reac-transport-library): the sockets,
 # SCHED_FIFO pacer, RT threads, VLAN/topology scan, ring and segment lock that used to be
@@ -146,7 +139,7 @@ endif
 # this build allocates one.
 # >=1.10.0 SINCE 1.0.42: reac_etf_qdisc_stats_read's dump walker stops at the bytes recv() returned
 # (an unpadded last message no longer walks the stale buffer); the health line reads through it.
-libreac_transport_dep = dependency('libreac-transport', version : '>=1.13.0', required : true)
+libreac_transport_dep = dependency('libreac-transport', version : '>=1.14.0', required : true)
 
 # A sibling libreac checkout's transport/src — dev-only, for the one spot that needs the
 # door's actual SOURCE rather than its installed header (bench_hotpath's #include trick).
@@ -160,7 +153,7 @@ libreac_transport_srcdir = get_option('libreac_transport_srcdir')
 #     old checkout reports its own old version. `meson subprojects update`, or
 #     just remove subprojects/libreac and reconfigure.
 # The RPM (--wrap-mode=nofallback) has no fallback to take, so its floor is the
-# spec's BuildRequires: pkgconfig(libreac) >= 1.13.0 — keep the two in step.
+# spec's BuildRequires: pkgconfig(libreac) >= 1.14.0 — keep the two in step.
 # (That line said 0.5.0 while the spec said 0.6.0: the reminder to keep them in
 # step was itself out of step, which is why the number now appears in a comment
 # that is checked against the spec whenever either moves.)
@@ -380,7 +373,7 @@ import('pkgconfig').generate(
   description : 'reac-pw facts headers (head-amp property prefix and the protocol numbers)',
   version : meson.project_version(),
   subdirs : 'reac-pw',
-  requires : 'libreac >= 1.13.0',
+  requires : 'libreac >= 1.14.0',
   install_dir : get_option('datadir') / 'pkgconfig')
 
 # --- the devel package ships the headers a consumer pins (reac-pw#108) ------

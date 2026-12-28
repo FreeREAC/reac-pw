@@ -1,3 +1,27 @@
+reac-pw (1.0.47) unstable; urgency=medium
+
+  * A network card that got its real name after reac-pw had begun to listen
+    to it, and that the conf ignores, could send nothing any more, not even
+    after reac-pw was stopped. The card is let go now, also after a crash
+    (#196).
+  * The volume of a box output was applied twice: at half volume it came out
+    at a quarter. It is applied once now (#197).
+  * The volume of a box output is no longer remembered. It starts at full
+    level (unity) each time, so check your outputs after this update: they
+    may be louder than before.
+  * A preamp change that was lost on the way to the box was shown as set. It
+    is sent again now, and shown as set once it has left, about 0.4 seconds
+    after the change (#198).
+  * The capture and playback nodes are named after the box and no longer
+    after the network card, so the name stays when the box moves to another
+    port. Connections saved under the old names have to be made once more
+    (#155).
+  * A box's node says which preamps the box has, in the property omx.caps
+    (#167).
+  * Packaging: needs libreac 1.14.0 or later, to build and to run.
+
+ -- Pau Aliagas <linuxnow@gmail.com>  Mon, 28 Dec 2026 20:15:00 +0100
+
 reac-pw (1.0.46) unstable; urgency=medium
 
   * The 48 V, pad and gain a client sets are kept over a restart, for the box

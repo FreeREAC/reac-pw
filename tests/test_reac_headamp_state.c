@@ -46,7 +46,6 @@
 #include <reac/reac.h>
 #include <reac/reac_ctrl.h>
 #include <reac/reac_encode.h>
-#include "reac_libreac_sizes.h"   /* one step only: the calls pass the size of the buffer */
 #include <spa/param/props.h>
 #include <spa/pod/builder.h>
 
