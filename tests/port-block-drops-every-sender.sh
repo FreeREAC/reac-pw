@@ -16,7 +16,7 @@
 set -u
 PROBE="${1:?usage: $0 /path/to/port-block-probe}"
 SKIP=77
-for t in unshare ip; do
+for t in unshare ip tc; do
 	command -v $t >/dev/null 2>&1 || { echo "SKIP: no $t"; exit $SKIP; }
 done
 unshare -r -n true 2>/dev/null || { echo "SKIP: unprivileged user+net namespaces unavailable"; exit $SKIP; }
@@ -72,6 +72,15 @@ n=$(senders); [ "$n" -gt 40 ] && ok "open again: $n frames arrived" || bad "open
 "$P" set pb0 latch on; "$P" set pb0 hold on; "$P" set pb0 hold off
 eq "latch alone still drops" "$(senders)" 0
 "$P" set pb0 latch off
+
+# Somebody else's filter in our place, with our handle: it is no drop, so it is not ours.
+for w in "latch 1" "hold 2"; do
+	set -- $w; tc filter add dev pb0 egress pref $2 handle 0x8819 matchall action pass
+	"$P" set pb0 $1 off || bad "$1: a filter that is not ours is an error"
+	eq "$1: somebody else's filter is left alone" \
+	   "$(tc filter show dev pb0 egress pref $2 | grep -c 0x8819)" 1
+	tc filter del dev pb0 egress pref $2
+done
 
 # A VLAN netdev alone: its own frames stop, the port's go on.
 "$P" set pb0.14 latch on

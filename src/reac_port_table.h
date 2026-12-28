@@ -86,6 +86,8 @@ struct reac_ptab {
 	struct { char name[16]; int port; uint16_t vid; int ifindex, drop_on; } seg[REAC_PTAB_SEGMENTS];
 	int n_seg;
 	unsigned polls;
+	int sweep;                   /* passes still to make over the holds of cards no port has */
+	int sweep_said;              /* one of those would not come off, and it was said        */
 	int full_said;
 	int keeper;                  /* the root half that keeps a latch is running   */
 	struct reac_roster_kv said[REAC_PTAB_KV_MAX];
@@ -99,6 +101,20 @@ void reac_ptab_open(struct reac_ptab *ps, const struct reac_ptab_host *host);
 void reac_ptab_see(struct reac_ptab *ps, const char *ifname, uint64_t now);
 /* The ports the conf names, whether or not anything is served on them. */
 void reac_ptab_see_declared(struct reac_ptab *ps, uint64_t now);
+
+/* THE HOLD BELONGS TO A CARD, NOT TO A NAME: udev renames a new card in the middle of its
+ * window, and the conf may start to ignore one. Call it after every round of reac_ptab_see, from
+ * the loop's own thread.
+ *
+ * PRE:  every interface that exists and is not ignored was given to reac_ptab_see in this round.
+ * POST: a port in its window that the conf now ignores, itself and every VLAN met on it, is let
+ *       go: not present, not heard, and nothing may be sent on it.
+ * POST: a card no port has, whose name is ignored, carries no hold of ours. That is one renamed
+ *       in its window, and one a killed daemon held. One whose name is not ignored may be a
+ *       rename the interface watch has not told of yet: it keeps its hold for one more round.
+ * POST: the hold of a card a port has, every latch, and every filter that is not our drop are as
+ *       they were. A hold that would not come off is tried again in the next round. */
+void reac_ptab_settle(struct reac_ptab *ps);
 
 /* Read the links and put the drops where they belong. Touches no loop source, so it may be
  * called from the netlink watch's own callback: the hold goes on as the carrier goes away. */
@@ -132,7 +148,8 @@ int  reac_ptab_delta(struct reac_ptab *ps, struct reac_roster_kv *kv, int max);
 void reac_ptab_commit(struct reac_ptab *ps, const struct reac_roster_kv *kv, int n);
 void reac_ptab_forget(struct reac_ptab *ps);
 
-/* The clean exit: every hold comes off, every latch stays. */
+/* The clean exit: every hold in this network namespace comes off, whoever has the card, and every
+ * latch stays. */
 void reac_ptab_close(struct reac_ptab *ps);
 
 #endif

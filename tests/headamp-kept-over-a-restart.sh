@@ -5,7 +5,7 @@
 # WHOLE-BINARY: WITH THE SAME DAEMON RUNNING OR RESTARTED, THE SAME BOX RECEIVES THE SAME
 # SCENE, AND ANOTHER BOX RECEIVES NONE OF IT.
 #
-#   tests/headamp-kept-over-a-restart.sh <reac-pw> <fake_box> [restart|another-box|configured|refused]
+#   tests/headamp-kept-over-a-restart.sh <reac-pw> <fake_box> [restart|another-box|configured|refused|lost]
 #
 # The head-amp values a client sets on a segment (48 V, pad, gain) were kept in memory only.
 # At a restart the first establishment sends the box a COMPLETE scene, with the default for
@@ -18,7 +18,7 @@
 # (tests/headamp_on_wire.py, on the box's side of it): the head-amp records in the order they
 # went out. A property of the daemon could say anything.
 #
-# Four parts, each on its own; with no name, all of them one after another.
+# Five parts, each on its own; with no name, all of them one after another.
 #
 # restart
 #   RUN 1  cells set at the door, then a normal stop.
@@ -50,6 +50,13 @@
 #   RUN 5  no state directory can be made: said once, and the daemon starts as without one.
 #   RUN 6  REACPW_NO_HEADAMP: nothing of the file is taken, and it is not written.
 #          These pin the box on a silent wire (--box): the nodes are there at once.
+# lost
+#   A cell travels in one frame, once, and the kernel can drop that frame. A filter on the
+#   sender's link drops the frames that carry one cell, and no other.
+#   RUN 1  a change whose frames are all dropped is sent again and again, and is not in
+#          reac.headamp.asserted. When frames pass, the box gets it, once, and it is there.
+#          A later loss of another cell does not send it a second time.
+#   RUN 2  the same for a stored cell in the scene of the first establishment.
 #
 # ISOLATION: as tests/box-0832-enrols.sh, an unprivileged user+net+mount+pid namespace with
 # its own PipeWire and its own HOME; the far end of the veth is in a nested one.
@@ -57,13 +64,13 @@ set -u
 . "$(dirname "$0")/facts.sh"   # FACT_<NAME>: the protocol's numbers, from their one declaration
 BIN="${1:?usage: $0 /path/to/reac-pw /path/to/fake_box [part]}"
 FAKE="${2:-}"
-PARTS="${3:-restart another-box configured refused}"
+PARTS="${3:-restart another-box configured refused lost}"
 HERE=$(cd "$(dirname "$0")" && pwd)
 BIN=$(readlink -f "$BIN"); [ -n "$FAKE" ] && FAKE=$(readlink -f "$FAKE")
 SKIP=77
 
 [ -n "$FAKE" ] && [ -x "$FAKE" ] || { echo "SKIP: no fake_box at '$FAKE' (libreac: make fake_box)"; exit $SKIP; }
-for t in unshare nsenter ip pipewire pw-cli pw-dump python3; do
+for t in unshare nsenter ip tc pipewire pw-cli pw-dump python3; do
 	command -v $t >/dev/null 2>&1 || { echo "SKIP: no $t"; exit $SKIP; }
 done
 unshare -r -n -m -p -f --mount-proc --map-root-user true 2>/dev/null || {
@@ -311,6 +318,65 @@ refused() {
 	cmp -s "$RT/good" "$STATE" || fail "refused6: the file was written under REACPW_NO_HEADAMP"
 }
 
+# lose <ch> <param>: from now on every frame that carries a record for this cell is dropped
+# on its way out of the sender. The offsets count from the end of the Ethernet header.
+lose() {
+	local op=$((FACT_CTRL_BLOCK_OFF - 14)) tag=$((FACT_CTRL_BLOCK_OFF + FACT_DT1_TAG_OFF - 14))
+	tc qdisc add dev hk0 clsact 2>/dev/null
+	tc filter add dev hk0 egress pref 7 protocol all u32 \
+		match u16 "$FACT_OP_DT1_CONTAINER" 0xffff at $op match u16 "$FACT_HEADAMP_TAG" 0xffff at $tag \
+		match u16 $(($1 << 8 | $2)) 0xffff at $((tag + 2)) action drop ||
+		{ echo "SKIP: tc cannot drop a frame here"; stop KILL; exit 77; }
+}
+# dropped <run> <n>: wait until <n> of those frames were dropped.
+dropped() {
+	local i got=0
+	for ((i = 0; i < 100; i++)); do
+		got=$(tc -s filter show dev hk0 egress | sed -n 's/.*(dropped \([0-9]*\),.*/\1/p' | head -1)
+		[ "${got:-0}" -ge "$2" ] && { echo "$1: $got frames with the cell were dropped"; return; }
+		sleep 0.1
+	done
+	fail "$1: ${got:-0} frames with the cell were dropped, not $2: it is not sent again"
+}
+passes() { tc filter del dev hk0 egress pref 7; }
+# arrives <run> <ch:param=value>: the box is sent this record within three seconds.
+arrives() {
+	local i
+	for ((i = 0; i < 30; i++)); do grep -qx "$2" "$WIRE" && return; sleep 0.1; done
+	fail "$1: $2 was lost and never reached the box"
+}
+
+lost() {
+	local n
+	start lost1 $A
+	whole lost1
+	door 35.phantom true
+	says lost1 "35:0=1"
+	lose 36 0
+	door 36.phantom true
+	dropped lost1 3
+	[ "$(prop reac.headamp.asserted)" = "35:0=1" ] || fail "lost1: '$(prop reac.headamp.asserted)' is asserted, and no frame with 36:0 left"
+	grep -qx 36:0=1 "$WIRE" && fail "lost1: the filter does not drop the cell"
+	passes
+	arrives lost1 36:0=1
+	says lost1 "35:0=1,36:0=1"
+	n=$(grep -c '^3[56]:0=1' "$WIRE")
+	lose 37 1; door 37.pad true; dropped lost1 1; passes
+	says lost1 "35:0=1,36:0=1,37:1=1"
+	arrives lost1 37:1=1
+	[ "$(grep -c '^3[56]:0=1' "$WIRE")" = "$n" ] || fail "lost1: a cell the box already had was sent again"
+	stop TERM
+
+	lose 36 0
+	start lost2 $A
+	dropped lost2 2
+	passes
+	arrives lost2 36:0=1
+	says lost2 "35:0=1,36:0=1,37:1=1"
+	scene lost2 35:0=1 36:0=1 37:1=1 38:0=0
+	stop TERM
+}
+
 for part in $PARTS; do rm -rf "$CONF/.local"; "$part"; done
 echo "RESULT=$FAIL"
 INNER
@@ -320,5 +386,5 @@ printf '%s\n' "$OUT"
 case "$OUT" in *daemon-died*) echo "FAIL: the daemon died"; exit 1;; esac
 [ $rc -eq 77 ] && exit $SKIP
 [ $rc -eq 0 ] || { echo "FAIL: the namespace body ended with rc=$rc"; exit 1; }
-echo "$OUT" | grep -q '^RESULT=0$' || { echo "FAIL: the preamp values did not survive a restart"; exit 1; }
-echo "PASS ($PARTS): a box is sent its own scene after a restart, another box none of it, and a file that cannot be trusted is refused whole"
+echo "$OUT" | grep -q '^RESULT=0$' || { echo "FAIL: a box was not sent the preamp values that were set on it"; exit 1; }
+echo "PASS ($PARTS): a box is sent its own scene after a restart, another box none of it, a lost cell again, and a file that cannot be trusted is refused whole"

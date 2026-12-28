@@ -19,7 +19,9 @@
  *   4. every cell the door accepted is in the store a restart starts from, the waiting ones
  *      too, and a cell nobody wrote is not;
  *   5. a cell belongs to the box it was written for: another box that joins is asserted
- *      nothing of it, and before any box has joined the door takes none. */
+ *      nothing of it, and before any box has joined the door takes none;
+ *   6. a cell that may have been in a lost frame is queued again, one that has not gone out
+ *      yet is not (reac_headamp_carry.h). */
 #include "reac_sink_node.c"
 
 #include <stdio.h>
@@ -220,6 +222,8 @@ int main(void)
 	reac_pacer_headamp_drain(&n->pacer);
 	CHK(n->ha_waiting.n == 0);
 	CHK(cells_of(&n->ha_asserted, BOX_B) == 1 && disagreements(n) == 0);
+	/* The cells of the box that is away do not count as open: no frame carries them now. */
+	CHK(n->ha_carry.mac48 == BOX_B && n->ha_carry.cell[33][REAC_HEADAMP_PAD].kind == REAC_HEADAMP_OPEN_CHANGE);
 	CHK(n->pacer.headamp.set[33][REAC_HEADAMP_PAD] == 1);
 	CHK(cells_of(&n->ha_asserted, BOX_A) == NCELLS);
 	k = kept(n);
@@ -227,6 +231,35 @@ int main(void)
 	joins(n, BOX_A);
 	CHK(disagreements(n) == 0);
 	CHK(n->pacer.headamp.value[last][REAC_HEADAMP_PHANTOM] == cell_value(last, REAC_HEADAMP_PHANTOM));
+
+	/* 6. A LOSS WHILE EVERY CELL IS OPEN. The establishment opens the whole table; a frame is
+	 * lost; every cell is sent once more, though the ring takes them in several publishes. */
+	sink_headamp_carry(n);                   /* a look before it, as every 200 ms */
+	atomic_store(&n->pacer.fsm_state, REAC_M_ESTABLISHED);
+	memset(n->pacer.headamp.dirty, 0, sizeof n->pacer.headamp.dirty);
+	atomic_fetch_add(&n->pacer.tx_errors, 1);
+	/* Not yet sent by the scene, or by a change: neither is sent twice. */
+	n->pacer.headamp.replay_width = 1;
+	sink_headamp_carry(n);
+	CHK(reac_pacer_headamp_drain(&n->pacer) == 0);
+	n->pacer.headamp.replay_width = 0;
+	memset(n->pacer.headamp.dirty, 1, sizeof n->pacer.headamp.dirty);
+	sink_headamp_carry(n);
+	CHK(reac_pacer_headamp_drain(&n->pacer) == 0);
+	memset(n->pacer.headamp.dirty, 0, sizeof n->pacer.headamp.dirty);
+	int again = 0, publishes = 0;
+	for (int got = 1; got && publishes < NCELLS; publishes++) {
+		sink_headamp_carry(n);
+		again += got = reac_pacer_headamp_drain(&n->pacer);
+	}
+	CHK(again == NCELLS && publishes > 2);
+	CHK(disagreements(n) == 0);
+	/* Dropped and established again between two publishes: the scene was sent once more, so
+	 * the table is open once more. */
+	memset(n->ha_carry.cell, 0, sizeof n->ha_carry.cell);
+	atomic_fetch_add(&n->pacer.drops[1], 1);
+	sink_headamp_carry(n);
+	CHK(n->ha_carry.cell[last][REAC_HEADAMP_PHANTOM].kind == REAC_HEADAMP_OPEN_SCENE);
 
 	reac_headamp_stores_close(stores, 0);
 	free(n);

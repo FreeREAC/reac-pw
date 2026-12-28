@@ -9,7 +9,8 @@
  * TWO DROPS, TOLD APART BY THEIR PREFERENCE, because they mean different things to whoever
  * finds them after a crash. The LATCH says "this port is a Listener" and outlives the daemon
  * on purpose. The HOLD is this daemon listening before it speaks, and is taken off when the
- * window ends and at a clean exit.
+ * window ends, when its card is no longer a port of ours, and at a clean exit; the next daemon
+ * takes off what a killed one left.
  *
  * WHAT IT DOES NOT COVER: a program that sends with PACKET_QDISC_BYPASS skips this hook. That
  * is why tx_packets is read beside it and a silent port is one whose tx_packets has not moved. */
@@ -26,7 +27,8 @@ enum reac_port_block {
 	REAC_PORT_BLOCK_HOLD  = 2,   /* tc: pref 2, the same                            */
 };
 
-/* Put the drop on (idempotent) or take it off (absent is success). 0, or -errno. */
+/* Put the drop on (idempotent) or take it off (absent is success). 0, or -errno.
+ * POST: off, with a filter in that place that is not our drop: it is left alone, and 0. */
 int reac_port_block_set(int ifindex, enum reac_port_block which, int on);
 
 /* Is it in the kernel now, and is it a drop? 1 yes, 0 no, -errno when that could not be

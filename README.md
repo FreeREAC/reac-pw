@@ -335,7 +335,10 @@ in the packet rate, never on the wire.
   out; libreac's `docs/ETF-PACING.md` has the measurements). It also exposes
   standard `SPA_PARAM_Props` volume/mute/channelVolumes, so `wpctl
   set-volume`, the desktop mixer and WirePlumber attenuate the box outputs
-  like any other PipeWire sink. It also states its own transmit health as node
+  like any other PipeWire sink. There is one volume and it is applied once: a
+  bare `volume` sets every output, `channelVolumes` sets each. The outputs start
+  at unity, and the session manager does not store or restore their volume. It
+  also states its own transmit health as node
   properties — see [docs/HEALTH-TELEMETRY.md](docs/HEALTH-TELEMETRY.md).
 
 Both nodes are also the whole control surface: a client reads node properties

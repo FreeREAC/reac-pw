@@ -34,9 +34,11 @@
 #include <reac/transport/reac_pacer.h>
 #include "reac_gain.h"
 #include "reac_rt_planes.h"   /* what the RT callback may trust about a buffer */
+#include <spa/utils/result.h>
 #include <spa/node/io.h>   /* struct spa_io_rate_match + SPA_IO_RateMatch */
 #include "reac_headamp_prop.h"   /* live head-amp control parse */
 #include "reac_headamp_state.h"  /* the head-amp door's READ side: asserted + refusal */
+#include "reac_headamp_carry.h"  /* ... whether a frame that left carried a cell */
 #include "reac_headamp_store.h"  /* ... and where an accepted cell is kept */
 #include "reac_node_caps.h"     /* omx.caps: the enrolled box's capabilities on the door */
 #include "reac_rate_cfg.h"       /* live reac.cfg.rate parse + decision core */
@@ -218,7 +220,7 @@ struct reac_sink_node {
 	 * the pacer sends at establishment. A box's cells survive its drop deliberately —
 	 * they are what is sent to it when it is back, and to no other box.
 	 * ha_box is the box last seen on the segment (packed; 0 = none since the start),
-	 * and reac.headamp.asserted is its table.
+	 * and reac.headamp.asserted is its table, less the changes ha_carry still has open.
 	 *
 	 * ha_write_refused is the LAST WRITE's outcome and only ever carries
 	 * NONE / BAD_KEY / OUT_OF_RANGE; the capability codes (no-box, box-master,
@@ -232,6 +234,8 @@ struct reac_sink_node {
 	 * in no send table yet, so they are not in ha_asserted either; sink_headamp_flush
 	 * hands them over at the next publish. MAIN-LOOP-only. */
 	struct reac_headamp_bank ha_waiting;
+	/* The cells handed over that no frame is known to have carried yet. MAIN-LOOP-only. */
+	struct reac_headamp_carry ha_carry;
 	struct reac_headamp_store *ha_store;   /* reac_sink_cfg.headamp_store */
 	enum reac_headamp_refuse ha_write_refused;
 	enum reac_headamp_refuse ha_refused_last;
@@ -714,8 +718,8 @@ static void on_process(void *data)
 			 * controller's latest target so a volume/mute move glides instead of
 			 * clicking. reac_gain_ramp_block is pure (no atomic/alloc/syscall);
 			 * we only load the target atomic (relaxed) and carry chan_cur. This
-			 * is the defense-in-depth so wpctl/desktop volume attenuates the box
-			 * DAC even though the raw filter has no audioadapter. */
+			 * is the only volume between the graph and the box: the adapter's
+			 * applies none (sink_tell_adapter). */
 			for (int c = 0; c < n->channels; c++) {
 				float target = atomic_load_explicit(&n->chan_target[c],
 				                                     memory_order_relaxed);
@@ -847,6 +851,38 @@ static uint32_t sink_build_params(struct reac_sink_node *n, struct spa_pod_build
 	return 5;
 }
 
+/* ONE VOLUME, AND IT IS OURS. PipeWire's adapter in front of this stream has a volume of
+ * its own, takes the same Props and is what a controller reads first. So it is told the
+ * volume to show, and softVolumes of 1, which it applies in place of the one it shows.
+ * Ours glides (reac_gain.h); the adapter's would step.
+ *
+ * PRE:  MAIN LOOP; the stream is connected. A connect makes a new adapter, so this follows
+ *       every connect.
+ * POST: the adapter shows chan_vol and muted, and its own gain is 1. Called from inside
+ *       on_param_changed it replaces the object being set: the adapter drops that one. */
+static void sink_tell_adapter(struct reac_sink_node *n)
+{
+	float vols[REAC_MAX_CHANNELS], unity[REAC_MAX_CHANNELS];
+	for (int c = 0; c < n->channels; c++) {
+		vols[c] = n->chan_vol[c];
+		unity[c] = 1.0f;
+	}
+	uint8_t buf[1024];
+	struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof buf);
+	int res = pw_stream_set_param(n->stream, SPA_PARAM_Props, spa_pod_builder_add_object(&b,
+		SPA_TYPE_OBJECT_Props, SPA_PARAM_Props,
+		SPA_PROP_volume,         SPA_POD_Float(1.0f),
+		SPA_PROP_mute,           SPA_POD_Bool(n->muted),
+		SPA_PROP_channelVolumes, SPA_POD_Array(sizeof(float), SPA_TYPE_Float,
+		                                       n->channels, vols),
+		SPA_PROP_softMute,       SPA_POD_Bool(false),
+		SPA_PROP_softVolumes,    SPA_POD_Array(sizeof(float), SPA_TYPE_Float,
+		                                       n->channels, unity)));
+	if (res < 0)
+		pw_log_warn("reac:playback — the volume could not be given to the adapter: %s",
+		            spa_strerror(res));
+}
+
 /* Push the current per-channel gain (mute folded in) to the RT thread and
  * re-advertise the Props so controllers see the live state. MAIN LOOP only. */
 static void sink_publish(struct reac_sink_node *n)
@@ -857,6 +893,7 @@ static void sink_publish(struct reac_sink_node *n)
 	}
 	if (!n->stream)
 		return;
+	sink_tell_adapter(n);
 	uint8_t buf[2048];
 	struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof buf);
 	const struct spa_pod *params[5];
@@ -943,8 +980,11 @@ static enum reac_headamp_refuse sink_headamp_capability(struct reac_sink_node *n
 /* MAIN LOOP: a controller changed our node params. We only care about node-global
  * Props (port_data == NULL). Parse volume / mute / channelVolumes and re-publish.
  * channelVolumes is authoritative per-channel; a bare `volume` scalar sets all
- * channels (so both a mono and a per-channel controller work, with no double
- * count). Values are linear (reac_gain.h); negatives clamp to silence. */
+ * channels (so both a mono and a per-channel controller work). Values are linear
+ * (reac_gain.h); negatives clamp to silence.
+ *
+ * POST: chan_vol is the whole gain of each output and what every Props object says of it:
+ *       the adapter, handed this same object, does not apply it too (sink_tell_adapter). */
 static void sink_door_assert(struct reac_sink_node *n, const struct spa_pod *param);
 
 static void on_param_changed(void *data, uint32_t id, const struct spa_pod *param)
@@ -986,6 +1026,10 @@ static void on_param_changed(void *data, uint32_t id, const struct spa_pod *para
 			if (nchv > 0)
 				have_chanvol = true;
 			break;
+		case SPA_PROP_softMute:
+		case SPA_PROP_softVolumes:
+			changed = true;   /* the adapter's own gain: sink_publish puts it back to 1 */
+			break;
 		default:
 			break;
 		}
@@ -1004,7 +1048,14 @@ static void on_param_changed(void *data, uint32_t id, const struct spa_pod *para
 		sink_publish(n);
 }
 
-/* ONE ACCEPTED CELL TO THE SENDER, recorded as asserted only when the sender took it.
+/* The frames this master handed to the kernel that did not leave, as far as is known. */
+static uint64_t sink_frames_lost(struct reac_sink_node *n)
+{
+	return atomic_load_explicit(&n->pacer.tx_errors, memory_order_relaxed);
+}
+
+/* ONE ACCEPTED CELL TO THE SENDER, recorded in ha_asserted only when the sender took it, and
+ * shown there once a frame that left carried it (sink_headamp_carry).
  * The pacer's command ring holds REAC_HEADAMP_CMD_RING cells between two frames and
  * refuses the rest. A refused cell waits in ha_waiting and sink_headamp_flush hands it
  * over at the next publish; a cell written again while it waits is replaced, so the
@@ -1024,8 +1075,11 @@ static int sink_headamp_send(struct reac_sink_node *n, uint64_t mac48, uint8_t c
 	for (int i = 0; i < n->ha_waiting.n; i++)
 		if (n->ha_waiting.box[i].mac48 == mac48)
 			n->ha_waiting.box[i].own.set[ch][param] = 0;
+	const uint64_t lost = sink_frames_lost(n);   /* before the hand-over, or a loss is missed */
 	if (reac_pacer_headamp_set(&n->pacer, mac48, ch, param, value) == 1) {
 		reac_headamp_bank_set(&n->ha_asserted, mac48, ch, param, value);
+		if (mac48 == reac_pacer_box_mac48(&n->pacer))
+			reac_headamp_carry_change(&n->ha_carry, mac48, ch, param, lost);
 		return 1;
 	}
 	reac_headamp_bank_set(&n->ha_waiting, mac48, ch, param, value);
@@ -1050,6 +1104,48 @@ static void sink_headamp_flush(struct reac_sink_node *n)
 				                       w.box[i].own.value[ch][p]))
 					return;
 	memset(&n->ha_waiting, 0, sizeof n->ha_waiting);
+}
+
+/* A LOST CELL IS SENT AGAIN. A preamp cell travels in one frame, once: when the kernel drops
+ * that frame the box keeps its old value, and nothing on the wire says so. MAIN LOOP only,
+ * on every publish. The send table is the pacer thread's; only single bytes of it are read
+ * here, and a stale one is read again at the next publish.
+ *
+ * After: every open cell whose record may have been in a lost frame is queued again, as far
+ *        as the ring takes it. ha_asserted and the store are as they were: the value is. */
+static void sink_headamp_carry(struct reac_sink_node *n)
+{
+	if (!n->pacer_open)
+		return;
+	const uint64_t box = reac_pacer_box_mac48(&n->pacer), lost = sink_frames_lost(n);
+	struct reac_headamp_tx *t = &n->pacer.headamp;
+	struct reac_headamp_cells set;
+	uint64_t session = 0;
+
+	/* A box that is lost and back between two looks is another establishment: a drop was counted. */
+	if (box && atomic_load_explicit(&n->pacer.fsm_state, memory_order_acquire) == REAC_M_ESTABLISHED) {
+		session = 1;
+		for (size_t i = 0; i < sizeof n->pacer.drops / sizeof n->pacer.drops[0]; i++)
+			session += atomic_load_explicit(&n->pacer.drops[i], memory_order_relaxed);
+	}
+	reac_headamp_bank_cells(&n->ha_asserted, box, &set);
+	reac_headamp_carry_look(&n->ha_carry, box, session, lost, &set);
+
+	const int scene = __atomic_load_n(&t->replay_width, __ATOMIC_RELAXED) != 0;
+	const uint64_t now = sink_mono_ns();
+	for (int ch = 0; ch < REAC_HEADAMP_MAX_CH; ch++)
+		for (int p = 0; p < REAC_HEADAMP_NPARAMS; p++) {
+			if (!set.set[ch][p])
+				continue;
+			const uint8_t v = set.value[ch][p];
+			const int queued = scene || __atomic_load_n(&t->dirty[ch][p], __ATOMIC_RELAXED) ||
+				__atomic_load_n(&t->value[ch][p], __ATOMIC_RELAXED) != v;
+			if (!reac_headamp_carry_step(&n->ha_carry, (uint8_t)ch, (uint8_t)p, queued, now))
+				continue;
+			if (reac_pacer_headamp_set(&n->pacer, box, (uint8_t)ch, (uint8_t)p, v) != 1)
+				return;          /* the ring is full: the rest at the next publish */
+			reac_headamp_carry_again(&n->ha_carry, (uint8_t)ch, (uint8_t)p, lost);
+		}
 }
 
 /* ANOTHER BOX ON THE SEGMENT, said once. MAIN LOOP only, on every publish.
@@ -1096,7 +1192,8 @@ static void sink_door_assert(struct reac_sink_node *n, const struct spa_pod *par
 	 * one) from being handed a cell it has no thread to apply. Otherwise the parse's
 	 * own refusal stands as the last write's answer, and every ACCEPTED cell is
 	 * mirrored into ha_asserted by the statement that sends it and only when the
-	 * sender took it (sink_headamp_send), so the readback cannot claim a cell the
+	 * sender took it (sink_headamp_send); it is shown once a frame that left carried it
+	 * (sink_headamp_carry), so the readback cannot claim a cell the
 	 * wire never carried. sink_publish_headamp_props stamps
 	 * all of it on the next 200 ms tick. */
 	struct reac_headamp_setting ha[REAC_HEADAMP_MAX_CH * REAC_HEADAMP_NPARAMS];
@@ -1114,8 +1211,8 @@ static void sink_door_assert(struct reac_sink_node *n, const struct spa_pod *par
 				                              ha[i].value);
 			if (waiting)
 				fprintf(stderr, "reac-pw: head-amp: %d of the %d cells of one write "
-				        "did not fit the sender's queue. They are sent, and "
-				        "asserted, from the next publish on\n", waiting, nha);
+				        "did not fit the sender's queue. They are sent "
+				        "from the next publish on\n", waiting, nha);
 		}
 		/* A capability refusal needs no record here: it is a standing fact of
 		 * the segment that the publisher re-derives, and it must not be cleared
@@ -1559,6 +1656,7 @@ static int sink_reconnect_rate(struct reac_sink_node *n, int hz)
 			            "sink is disconnected until the next box/format event", prev_hz);
 	}
 	atomic_store_explicit(&n->rate_reconnecting, 0, memory_order_relaxed);
+	sink_tell_adapter(n);
 
 	/* link/box/disco properties live on the stream object across a same-
 	 * object disconnect+connect (unlike sink_open_filter's destroy+recreate,
@@ -1731,8 +1829,9 @@ static void sink_publish_headamp_props(struct reac_sink_node *n)
 	if (!sink_has_door(n))
 		return;
 
-	sink_headamp_flush(n);   /* before the render: what goes over now is asserted now */
+	sink_headamp_flush(n);
 	sink_headamp_follow_box(n);
+	sink_headamp_carry(n);
 
 	enum reac_headamp_refuse cap = sink_headamp_capability(n);
 	enum reac_headamp_refuse refused =
@@ -1744,6 +1843,7 @@ static void sink_publish_headamp_props(struct reac_sink_node *n)
 	char asserted[REAC_HEADAMP_ASSERTED_MAX];
 	struct reac_headamp_cells ha_cells;
 	reac_headamp_bank_cells(&n->ha_asserted, n->ha_box, &ha_cells);
+	reac_headamp_carry_hide(&n->ha_carry, n->ha_box, &ha_cells);
 	reac_headamp_asserted_render(&ha_cells, asserted, sizeof asserted);
 
 	if (refused == n->ha_refused_last && state == n->ha_state_last &&
@@ -2398,6 +2498,7 @@ static int sink_open_filter(struct reac_sink_node *n, const char *label)
 	char ha_seed_asserted[REAC_HEADAMP_ASSERTED_MAX];
 	struct reac_headamp_cells ha_seed_cells;
 	reac_headamp_bank_cells(&n->ha_asserted, n->ha_box, &ha_seed_cells);
+	reac_headamp_carry_hide(&n->ha_carry, n->ha_box, &ha_seed_cells);
 	reac_headamp_asserted_render(&ha_seed_cells, ha_seed_asserted,
 	                             sizeof ha_seed_asserted);
 
@@ -2421,6 +2522,9 @@ static int sink_open_filter(struct reac_sink_node *n, const char *label)
 			/* NO node.rate: on a filter that was a REQUEST for the graph to run at
 			 * the REAC rate, which an RME-driven graph refuses. The rate that matters
 			 * is the one in our FORMAT, which the adapter resamples from. */
+			/* NO SESSION MANAGER PUTS AN OLD VOLUME BACK: these are the outputs of a
+			 * stage box, they start at unity. */
+			"state.restore-props", "false",
 			/* Correct-at-(re)build badge props: seeded to the "probing/
 			 * none/0x0" baseline and immediately re-stamped from the pacer below.
 			 * Kept live by sink_publish_link_props on the 200 ms log-timer. */
@@ -2503,6 +2607,7 @@ static int sink_open_filter(struct reac_sink_node *n, const char *label)
 		n->stream = NULL;
 		return -1;
 	}
+	sink_tell_adapter(n);
 
 	/* reac-playback IS THE DOOR AGAIN. A reac-capture that carried it while this node
 	 * was missing (a box with no outputs never gets here; a playback node that failed

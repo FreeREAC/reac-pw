@@ -22,6 +22,9 @@
 #define OUR_EDGE_NS (10000ull * MS)
 /* The alias of a port the operator released, so the root half forgets it. */
 #define RELEASED_ALIAS "reac-pw:released"
+/* One pass for the cards the conf ignores, and one more for a name the interface watch had not
+ * told of yet: a rename is in its queue by the time the kernel answers for the filter. */
+#define SWEEP_PASSES 2
 
 static const char *vlan_of(uint16_t vid, char out[16])
 {
@@ -42,6 +45,7 @@ void reac_ptab_open(struct reac_ptab *ps, const struct reac_ptab_host *host)
 	memset(ps, 0, sizeof *ps);
 	ps->host = *host;
 	ps->open = 1;
+	ps->sweep = SWEEP_PASSES;                /* what a killed daemon left */
 }
 
 static void on_ear(void *data, int fd, uint32_t mask)
@@ -218,6 +222,12 @@ static struct reac_ptab_vlan *vlan_find(struct reac_ptab_port *p, uint16_t vid)
 	return NULL;
 }
 
+static void block_failed_say(const char *name, int want, int r, const char *then)
+{
+	fprintf(stderr, "reac-pw: [%s] the kernel's drop could not be %s (%s)%s\n",
+	        name, want ? "installed" : "removed", strerror(-r), then);
+}
+
 /* Put one drop where it is wanted, and remember what the kernel says. */
 static void drop_want(struct reac_ptab_port *p, enum reac_port_block which, int want, int *is,
                       int read_back, uint64_t *packets)
@@ -239,9 +249,8 @@ static void drop_want(struct reac_ptab_port *p, enum reac_port_block which, int 
 		p->block_err = 0;
 	} else {
 		if (p->block_err != r)
-			fprintf(stderr, "reac-pw: [%s] the kernel's drop could not be %s (%s)%s\n",
-			        p->name, want ? "installed" : "removed", strerror(-r),
-			        want ? ": reac-pw itself still sends nothing here" : "");
+			block_failed_say(p->name, want, r,
+			                 want ? ": reac-pw itself still sends nothing here" : "");
 		p->block_err = r;
 	}
 }
@@ -369,7 +378,7 @@ static void port_apply(struct reac_ptab *ps, struct reac_ptab_port *p, int read_
 	past_queue(ps, p);                       /* after a drop is off */
 }
 
-static void port_link(struct reac_ptab_port *p, uint64_t now)
+static void port_link(struct reac_ptab *ps, struct reac_ptab_port *p, uint64_t now)
 {
 	struct reac_port_link l;
 	if (!p->name[0])
@@ -378,6 +387,7 @@ static void port_link(struct reac_ptab_port *p, uint64_t now)
 		if (p->present) {
 			p->present = 0;
 			p->latch_on = p->hold_on = 0;
+			ps->sweep = SWEEP_PASSES;        /* gone, or renamed with its hold */
 			reac_port_guard_link(&p->guard, 0, 0, now);
 			reac_port_ear_forget(&p->ear);
 		}
@@ -413,10 +423,86 @@ void reac_ptab_links(struct reac_ptab *ps, uint64_t now)
 		struct reac_ptab_port *p = &ps->port[i];
 		const int base = p->base_wait;
 		p->base_wait = 0;                        /* the poll's business, not an edge's */
-		port_link(p, now);
+		port_link(ps, p, now);
 		p->base_wait = base;
 		port_apply(ps, p, 0);
 	}
+}
+
+/* Named by the operator, or not ignored, itself or by a VLAN that is on it now. */
+static int port_ours(const struct reac_ptab *ps, const struct reac_ptab_port *p)
+{
+	const struct reac_segconf *c = ps->host.conf;
+	if (reac_segconf_port_setting(c, p->name) != REAC_PORT_AUTO ||
+	    !reac_segconf_ignored(c, p->name))
+		return 1;
+	for (int i = 0; i < ps->n_seg; i++)
+		if (&ps->port[ps->seg[i].port] == p && ps->seg[i].vid &&
+		    !reac_segconf_ignored(c, ps->seg[i].name) &&
+		    (int)if_nametoindex(ps->seg[i].name) == ps->seg[i].ifindex)
+			return 1;
+	return 0;
+}
+
+/* Take our hold off every card no port has; `all`: off every card. Returns how many are left. */
+static int holds_sweep(struct reac_ptab *ps, int all)
+{
+	struct if_nameindex *ifs = if_nameindex();
+	int left = ifs == NULL;
+	for (int i = 0; ifs && ifs[i].if_index; i++) {
+		const int ifindex = (int)ifs[i].if_index;
+		int owned = 0;
+		for (int k = 0; k < REAC_PTAB_MAX; k++)
+			owned |= ps->port[k].present && ps->port[k].ifindex == ifindex;
+		if (!all && (owned || (ps->sweep > 1 &&
+		                       !reac_segconf_ignored(ps->host.conf, ifs[i].if_name))))
+			continue;
+		const int is = reac_port_block_read(ifindex, REAC_PORT_BLOCK_HOLD, NULL);
+		left += is < 0 && is != -ENODEV;         /* not known: asked again */
+		if (is != 1)
+			continue;
+		const int r = reac_port_block_set(ifindex, REAC_PORT_BLOCK_HOLD, 0);
+		if (r != 0) {
+			left++;
+			if (!ps->sweep_said++)
+				block_failed_say(ifs[i].if_name, 0, r, ": trying again");
+		} else if (!owned) {
+			fprintf(stderr, "reac-pw: [%s] our hold was still on this card and is taken "
+			        "off: it is not a port of ours\n", ifs[i].if_name);
+		}
+	}
+	if (ifs)
+		if_freenameindex(ifs);
+	return left;
+}
+
+void reac_ptab_settle(struct reac_ptab *ps)
+{
+	if (!ps->open)
+		return;
+	for (int i = 0; i < REAC_PTAB_MAX; i++) {
+		struct reac_ptab_port *p = &ps->port[i];
+		if (!p->name[0])
+			continue;
+		/* ONLY IN ITS WINDOW: that is what puts a hold on. A port that is past it, or a
+		 * Listener, has none, and goes on as it is until its link changes. */
+		if (p->present && p->guard.state == REAC_PORT_LISTENING && !port_ours(ps, p)) {
+			p->present = 0;
+			p->latch_on = p->hold_on = 0;
+			ps->sweep = SWEEP_PASSES;
+		}
+		/* The ear is on the card, whatever its name is now: it would go on hearing for a
+		 * port that is gone. */
+		if (!p->present && p->ear.fd >= 0)
+			ear_shut(ps, p);
+	}
+	if (ps->sweep) {
+		const int left = holds_sweep(ps, 0);
+		if (ps->sweep > 1 || !left)
+			ps->sweep--;
+	}
+	if (!ps->sweep)
+		ps->sweep_said = 0;
 }
 
 static void say_silent(const struct reac_ptab_port *p, const char *what,
@@ -590,7 +676,7 @@ void reac_ptab_poll(struct reac_ptab *ps, uint64_t now)
 	for (int i = 0; i < REAC_PTAB_MAX; i++) {
 		if (!ps->port[i].name[0])
 			continue;
-		port_link(&ps->port[i], now);
+		port_link(ps, &ps->port[i], now);
 		port_poll(ps, &ps->port[i], now, second);
 	}
 }
@@ -895,12 +981,12 @@ void reac_ptab_close(struct reac_ptab *ps)
 		ear_shut(ps, p);
 		if (!p->present)
 			continue;
-		if (p->hold_on)
-			reac_port_block_set(p->ifindex, REAC_PORT_BLOCK_HOLD, 0);
 		if (reac_link_alias_read(p->name, NULL, 0, alias, sizeof alias) == 0 &&
 		    strcmp(alias, RELEASED_ALIAS) == 0)
 			reac_link_alias_write(p->name, "");
 	}
+	if (ps->open)
+		holds_sweep(ps, 1);
 	for (int i = 0; ps->open && i < ps->n_seg; i++)
 		if (ps->seg[i].vid && vlan_find(&ps->port[ps->seg[i].port], ps->seg[i].vid))
 			reac_port_block_set(ps->seg[i].ifindex, REAC_PORT_BLOCK_LATCH, 0);

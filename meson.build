@@ -194,6 +194,7 @@ reac_pw_src = [
   'src/reac_headamp_state.c',
   'src/reac_headamp_saved.c',
   'src/reac_headamp_store.c',
+  'src/reac_headamp_carry.c',
   'src/reac_rate_cfg.c',
   'src/reac_role_cfg.c',
   'src/reac_sink_format.c',
@@ -262,7 +263,7 @@ rt_plane_objs_common = [
   'src/reac_wake.c', 'src/reac_knock_wire.c', 'src/reac_link_owner.c',
   'src/reac_empty_master.c', 'src/reac_node_recover.c', 'src/reac_headamp_prop.c',
   'src/reac_headamp_state.c', 'src/reac_headamp_saved.c', 'src/reac_headamp_store.c',
-  'src/reac_rate_cfg.c', 'src/reac_role_cfg.c',
+  'src/reac_headamp_carry.c', 'src/reac_rate_cfg.c', 'src/reac_role_cfg.c',
   'src/reac_sink_format.c', 'src/reac_node_ensure.c', 'src/reac_node_graph.c',
   'src/reac_knock_credit.c', 'src/reac_box_row.c', 'src/reac_node_caps.c', 'src/reac_lat.c', 'src/reac_gain.c',
   'src/reac_qdisc.c', 'src/reac_link_alias.c', 'src/reac_nl.c', 'src/reac_served_mark.c',
@@ -874,6 +875,15 @@ test('reac_listener_port_sends_nothing',
   args : [reac_pw_exe, courtship_probe, files('packaging/reac-pw-listener.sh')],
   timeout : 420)
 
+# The hold is the card's, not the name's: a rename in the window, a conf that starts to ignore
+# the card, and what a killed daemon left.
+test('reac_listener_hold_follows_the_card',
+  find_program('tests/listener-hold-follows-the-card.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [reac_pw_exe],
+  timeout : 120)
+
 # The root half on its own: the list, the drop and the mark over a replug, a release, a
 # removal and a damaged list.
 test('reac_listener_survives_a_replug',
@@ -1174,7 +1184,8 @@ test('reac_headamp_refusal_is_visible',
 # the box is sent its values after a stop and after a crash; another box of the same model in
 # its place is sent none of them, live and after a restart; the configured table against the
 # stored one; files that must be refused, no state directory, and the knob that sends nothing.
-foreach part : ['restart', 'another-box', 'configured', 'refused']
+# lost: a frame that carries a cell is dropped on its way out; the cell is sent again.
+foreach part : ['restart', 'another-box', 'configured', 'refused', 'lost']
   test('reac_headamp_kept_' + part,
     find_program('tests/headamp-kept-over-a-restart.sh'),
     suite : 'netns',
@@ -1182,6 +1193,18 @@ foreach part : ['restart', 'another-box', 'configured', 'refused']
     args : [reac_pw_exe, fake_box_path, part],
     timeout : 180)
 endforeach
+
+# --- whole-binary: a box output has one volume, applied once ---------------------------
+#
+# A constant level is played to reac-playback and read on the wire, and wpctl is asked what
+# it reads. PipeWire's converter in front of the stream has a volume too, and with no session
+# manager in the graph nothing would show a stored one coming back.
+test('reac_output_volume_is_one',
+  find_program('tests/output-volume-is-one.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [reac_pw_exe, fake_box_path],
+  timeout : 180)
 
 # --- the namespace tests are a SUITE, and the rpm runs that suite one at a time -------
 #
@@ -1508,6 +1531,9 @@ headamp_store_test = executable('test_reac_headamp_store',
   include_directories : src_inc,
   dependencies : [libreac_dep, libreac_transport_dep, threads_dep, spa_dep])
 test('reac_headamp_store', headamp_store_test)
+test('reac_headamp_carry', executable('test_reac_headamp_carry',
+  ['tests/test_reac_headamp_carry.c', 'src/reac_headamp_carry.c'],
+  include_directories : src_inc, dependencies : [libreac_dep]))
 # --- unit test: the enrolled box's omx.caps document, read back by spa_json --------
 # FreeREAC/reac-pw#27 (spec 2026-10-17-uniform-node-capabilities §4b, §8a step 3): the
 # console reads the box's preamps from this one property; every field is asserted by value.

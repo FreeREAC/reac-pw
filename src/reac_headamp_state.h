@@ -21,8 +21,9 @@
  *
  * WHAT `asserted` IS AND IS NOT. It is what THIS DAEMON is putting on the wire.
  * It is never a report from the box, and the name is chosen so a reader cannot
- * believe otherwise. A cell is in it because we sent it, not because anything
- * confirmed it.
+ * believe otherwise. A client's change is in it once a frame that left this machine
+ * carried it, about 0.4 s after the write (reac_headamp_carry.h); while it is not, the
+ * cell is absent. No box confirms anything.
  *
  * THE REFUSAL IS A STANDING ANSWER, NOT ONLY A WRITE'S RECEIPT. `no-box`,
  * `box-master` and `no-base` are properties of the segment and stand whether or

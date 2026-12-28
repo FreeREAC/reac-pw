@@ -32,6 +32,8 @@ struct dev {
 	struct reac_port_master master;
 	int heard, crowded;
 	int stuck;                       /* which drop on it cannot be taken off */
+	int blind;                       /* its filters cannot be read */
+	int late;                        /* the interface watch has not told of its name yet */
 	int master_runs, past;           /* a master of ours; it may pass its launch queue */
 };
 static struct dev dev[41];
@@ -56,6 +58,18 @@ char *if_indextoname(unsigned i, char out[IF_NAMESIZE])
 {
 	return i < 41 && dev[i].name[0] ? strcpy(out, dev[i].name) : NULL;
 }
+
+struct if_nameindex *if_nameindex(void)
+{
+	struct if_nameindex *all = calloc(41, sizeof *all);
+	int n = 0;
+	for (int i = 1; i < 41; i++)
+		if (dev[i].name[0])
+			all[n++] = (struct if_nameindex){ (unsigned)i, dev[i].name };
+	return all;
+}
+
+void if_freenameindex(struct if_nameindex *all) { free(all); }
 
 int reac_port_link_read(const char *n, struct reac_port_link *l)
 {
@@ -98,7 +112,7 @@ int reac_port_block_read(int i, enum reac_port_block w, uint64_t *n)
 {
 	if (n)
 		*n = 0;
-	return dev[i].on[w];
+	return dev[i].blind ? -EIO : dev[i].on[w];
 }
 
 int reac_link_alias_read(const char *n, char *k, size_t kn, char *a, size_t an)
@@ -164,7 +178,9 @@ static void segment(const char *name, struct reac_ptab_segment *out)
 
 static void past_queue(const char *name, int allowed)
 {
-	by_name(name)->past = allowed;
+	struct dev *d = by_name(name);
+	if (d)
+		d->past = allowed;
 }
 
 /* A master opens where the port may send, and goes on until it is closed: here never. */
@@ -219,8 +235,10 @@ static void hears(struct dev *d, uint16_t vid)
 static void see(void)
 {
 	for (int i = 1; i < 41; i++)
-		if (dev[i].name[0])
+		if (dev[i].name[0] && !dev[i].late && !reac_segconf_ignored(&conf, dev[i].name))
 			reac_ptab_see(&ps, dev[i].name, now);
+	reac_ptab_see_declared(&ps, now);
+	reac_ptab_settle(&ps);
 }
 
 static void run(int ms)
@@ -594,8 +612,114 @@ static void past_the_queue(void)
 	CHECK(leaks == 0, "%d times a drop was on while a master could pass it", leaks);
 }
 
+/* ---- the hold is the card's, not the name's ---- */
+#define HOLD  REAC_PORT_BLOCK_HOLD
+#define LATCH REAC_PORT_BLOCK_LATCH
+static void rename_to(struct dev *d, const char *name)
+{
+	snprintf(d->name, sizeof d->name, "%s", name);
+}
+
+static void hold_of_a_card(void)
+{
+	/* A name the interface watch tells of one round late: never a moment without the hold. */
+	fresh("");
+	struct dev *d = plug(1, "eth0");
+	start();
+	run(1000);
+	CHECK(d->on[HOLD], "a new card is not held");
+	rename_to(d, "p0");
+	d->late = 1;
+	const int sets = d->sets;
+	reac_ptab_links(&ps, now);
+	see();
+	CHECK(d->on[HOLD], "a rename not told of yet lost its hold");
+	d->late = 0;
+	run(400);
+	CHECK(d->on[HOLD] && d->sets == sets, "the hold was taken off and put back");
+	run(8000);
+	CHECK(!d->on[HOLD] && reac_ptab_may_send(&ps, "p0"), "its window never ended");
+
+	/* It would not come off at first, or could not be asked for. */
+	for (int blind = 0; blind < 2; blind++) {
+		fresh("[segment up0]\nignore = yes\n");
+		d = plug(1, "eth0");
+		start();
+		rename_to(d, "up0");
+		d->blind = blind;
+		d->stuck = blind ? 0 : HOLD;
+		run(2000);
+		d->blind = d->stuck = 0;
+		run(400);
+		CHECK(!d->on[HOLD], "a hold that was %s once stays for good",
+		      blind ? "unreadable" : "stuck");
+	}
+
+	/* The old name's ear is on this card still: what it hears is not that port's. */
+	hears(d, 0);
+	run(2000);
+	CHECK(!d->on[LATCH] && strcmp(field(0, "state"), "listener"), "a card that left was heard");
+
+	/* An ignored port under a VLAN that is served is held for that VLAN, and no longer. */
+	fresh("[segment p0]\nignore = yes\n");
+	d = plug(1, "p0");
+	struct dev *v = vlan(2, "p0.11", 1, 11);
+	start();
+	run(1000);
+	CHECK(d->on[HOLD], "the port of a served VLAN is not held");
+	memset(v, 0, sizeof *v);
+	run(400);
+	CHECK(!d->on[HOLD], "held for a VLAN that is gone");
+
+	/* The operator names the port itself: it is guarded, whatever its segment says. */
+	fresh("[segment p0]\nignore = yes\n[port p0]\nlistener = no\n");
+	d = plug(1, "p0");
+	start();
+	run(1000);
+	CHECK(d->on[HOLD], "a port the conf names is not held");
+
+	/* Ignored after its window: a Listener keeps its latch, and a port that was cleared is
+	 * let go when its link changes, not held. */
+	fresh("");
+	d = plug(1, "p0");
+	struct dev *w = plug(2, "p1");
+	hears(d, 0);
+	start();
+	run(8000);
+	set_conf("[segment p0]\nignore = yes\n[segment p1]\nignore = yes\n");
+	run(1000);
+	CHECK(d->on[LATCH], "an ignored Listener lost its latch");
+	IS("block", "drop");
+	w->up = 0;
+	run(400);
+	w->up = 1;
+	run(400);
+	CHECK(!w->on[HOLD] && !reac_ptab_may_send(&ps, "p1"), "an ignored port after a link flap");
+
+	/* Let go, and named again on the same netdev, whose counter ran on without us. */
+	w->tx = 5000;
+	set_conf("[port p1]\nlistener = yes\n");
+	run(2000);
+	CHECK(w->on[LATCH] && !strcmp(field(1, "sent"), "0"), "sent before it went silent: %s",
+	      field(1, "sent"));
+
+	/* The clean exit takes every hold and leaves the latch. */
+	fresh("");
+	d = plug(1, "p0");
+	d->on[LATCH] = 1;
+	start();
+	w = plug(2, "p1");
+	run(400);
+	CHECK(w->on[HOLD], "a second card is not held");
+	rename_to(w, "p2");
+	reac_ptab_close(&ps);
+	CHECK(!w->on[HOLD] && d->on[LATCH], "after the exit: hold %d, latch %d", w->on[HOLD],
+	      d->on[LATCH]);
+}
+
 int main(void)
 {
+	hold_of_a_card();
 	past_the_queue();
 	latches_found();
 	own_network();
