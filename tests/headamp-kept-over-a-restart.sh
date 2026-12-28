@@ -203,31 +203,31 @@ file() { mkdir -p "${STATE%/*}"; { echo "reac-pw-headamp 1"; printf '%s\n' "$@";
 restart() {
 	start restart1 $A
 	says restart1 ""
-	door 35.phantom true 35.pad true 35.sens 42 36.phantom true
-	says restart1 "35:0=1,35:1=1,35:2=42,36:0=1"
+	door 35.phantom true 35.pad true 35.sens 42 36.phantom true 36.sens 0   # 0 is a gain somebody set, not a cell nobody did
+	says restart1 "35:0=1,35:1=1,35:2=42,36:0=1,36:2=0"
 	stop TERM
 
 	start restart2 $A
-	says restart2 "35:0=1,35:1=1,35:2=42,36:0=1"
+	says restart2 "35:0=1,35:1=1,35:2=42,36:0=1,36:2=0"
 	whole restart2
-	scene restart2 35:0=1 35:1=1 35:2=42 36:0=1 37:0=0 37:1=0 37:2=32
+	scene restart2 35:0=1 35:1=1 35:2=42 36:0=1 36:2=0 37:0=0 37:1=0 37:2=32
 	door 36.phantom false 40.phantom true
-	says restart2 "35:0=1,35:1=1,35:2=42,36:0=0,40:0=1"
+	says restart2 "35:0=1,35:1=1,35:2=42,36:0=0,36:2=0,40:0=1"
 	sleep 1.5
 	stop KILL
 
 	start restart3 $A
 	whole restart3
-	scene restart3 35:0=1 35:1=1 35:2=42 36:0=0 40:0=1
+	scene restart3 35:0=1 35:1=1 35:2=42 36:0=0 36:2=0 40:0=1
 	door 41.sens 10
-	says restart3 "35:0=1,35:1=1,35:2=42,36:0=0,40:0=1,41:2=10"
+	says restart3 "35:0=1,35:1=1,35:2=42,36:0=0,36:2=0,40:0=1,41:2=10"
 	door 41.sens 11
-	says restart3 "35:0=1,35:1=1,35:2=42,36:0=0,40:0=1,41:2=11"
+	says restart3 "35:0=1,35:1=1,35:2=42,36:0=0,36:2=0,40:0=1,41:2=11"
 	stop TERM
 
 	start restart4 $A
 	whole restart4
-	scene restart4 35:0=1 41:2=11
+	scene restart4 35:0=1 36:2=0 41:2=11
 	stop TERM
 	echo "--- the file ---"; cat "$STATE"
 }
