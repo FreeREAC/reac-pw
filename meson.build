@@ -1192,6 +1192,18 @@ foreach part : ['restart', 'another-box', 'configured', 'refused']
     timeout : 180)
 endforeach
 
+# --- whole-binary: a box output has one volume, applied once ---------------------------
+#
+# A constant level is played to reac-playback and read on the wire, and wpctl is asked what
+# it reads. PipeWire's converter in front of the stream has a volume too, and with no session
+# manager in the graph nothing would show a stored one coming back.
+test('reac_output_volume_is_one',
+  find_program('tests/output-volume-is-one.sh'),
+  suite : 'netns',
+  is_parallel : false,
+  args : [reac_pw_exe, fake_box_path],
+  timeout : 180)
+
 # --- the namespace tests are a SUITE, and the rpm runs that suite one at a time -------
 #
 # A ratchet, not a rule anyone has to remember: a test that mints a veth pair and a private

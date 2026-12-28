@@ -5,10 +5,10 @@
  *
  * This file #includes src/reac_sink_node.c so it reaches the statics, builds a
  * struct reac_sink_node by hand (zeroed, pacer fields scripted the way the pacer
- * thread would write them) and gives it a stand-in `stream`. The two libpipewire
- * calls the code under test makes on it, pw_stream_update_properties and
- * pw_stream_update_params, are defined HERE: the executable's definition wins over
- * the shared library's, so the call lands in a recorder instead of a server.
+ * thread would write them) and gives it a stand-in `stream`. The libpipewire
+ * calls the code under test makes on it (properties, params, connect, disconnect) are
+ * defined HERE: the executable's definition wins over the shared library's, so the call
+ * lands in a recorder instead of a server.
  *
  * What is pinned is what reaches the node's properties, which is the contract the
  * netns scripts used to reach only through a running daemon: the badge a granted box
@@ -71,6 +71,44 @@ int pw_stream_update_params(struct pw_stream *stream, const struct spa_pod **par
 	return 0;
 }
 
+/* What the adapter in front of the stream was last told to show and to apply. */
+static struct { bool mute; float volume, shown[REAC_MAX_CHANNELS], applied[REAC_MAX_CHANNELS];
+                uint32_t n_shown, n_applied; } g_adapter;
+
+int pw_stream_set_param(struct pw_stream *stream, uint32_t id, const struct spa_pod *param)
+{
+	(void)stream; (void)id;
+	const struct spa_pod_prop *p;
+	SPA_POD_OBJECT_FOREACH((const struct spa_pod_object *)param, p) {
+		if (p->key == SPA_PROP_volume)
+			spa_pod_get_float(&p->value, &g_adapter.volume);
+		else if (p->key == SPA_PROP_mute)
+			spa_pod_get_bool(&p->value, &g_adapter.mute);
+		else if (p->key == SPA_PROP_channelVolumes)
+			g_adapter.n_shown = spa_pod_copy_array(&p->value, SPA_TYPE_Float,
+			                                       g_adapter.shown, REAC_MAX_CHANNELS);
+		else if (p->key == SPA_PROP_softVolumes)
+			g_adapter.n_applied = spa_pod_copy_array(&p->value, SPA_TYPE_Float,
+			                                         g_adapter.applied, REAC_MAX_CHANNELS);
+	}
+	return 0;
+}
+
+int pw_stream_disconnect(struct pw_stream *stream)
+{
+	(void)stream;
+	return 0;
+}
+
+/* A connect makes a new adapter: it shows 1 and nothing has been said to it. */
+int pw_stream_connect(struct pw_stream *stream, enum pw_direction direction, uint32_t target_id,
+                      enum pw_stream_flags flags, const struct spa_pod **params, uint32_t n_params)
+{
+	(void)stream; (void)direction; (void)target_id; (void)flags; (void)params; (void)n_params;
+	memset(&g_adapter, 0, sizeof g_adapter);
+	return 0;
+}
+
 #define FAKE_STREAM ((struct pw_stream *)(uintptr_t)0x1000)
 
 static struct reac_sink_node *new_node(int channels)
@@ -130,8 +168,19 @@ static int test_publish_gain(void)
 	CHK(atomic_load(&n->chan_target[7]) == 0.75f);
 
 	n->stream = FAKE_STREAM;            /* a live stream gets the Props re-advertised */
+	n->muted = true;
 	sink_publish(n);
 	CHK(g_param_updates == 1);
+	/* The adapter shows the volume and applies none of it: the RT side does. */
+	CHK(g_adapter.volume == 1.0f && g_adapter.mute);
+	CHK(g_adapter.n_shown == 4 && g_adapter.shown[1] == 0.25f && g_adapter.shown[3] == 0.0f);
+	CHK(g_adapter.n_applied == 4);
+	for (int c = 0; c < 4; c++)
+		CHK(g_adapter.applied[c] == 1.0f);
+	/* And so does the new adapter that a change of rate makes. */
+	CHK(sink_reconnect_rate(n, 96000) == 0);
+	CHK(g_adapter.mute && g_adapter.n_shown == 4 && g_adapter.shown[1] == 0.25f);
+	CHK(g_adapter.n_applied == 4 && g_adapter.applied[1] == 1.0f);
 	free(n);
 	return 0;
 }
