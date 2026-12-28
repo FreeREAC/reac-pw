@@ -42,7 +42,6 @@
 #include <reac/reac.h>
 #include <reac/reac_ctrlblk.h>
 #include <reac/reac_decode.h>
-#include "reac_libreac_sizes.h"   /* one step only: the calls pass the size of the buffer */
 #include <reac/reac_master.h>
 #include <reac/reac_sample.h>
 #include <reac/reac_upstream.h>

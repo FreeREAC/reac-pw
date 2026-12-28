@@ -12,7 +12,6 @@
 #include <reac/reac_arbitration.h>
 #include <reac/reac_ctrlblk.h>
 #include <reac/reac_encode.h>
-#include "reac_libreac_sizes.h"   /* one step only: the calls pass the size of the buffer */
 #include <reac/reac_hunt.h>
 #include <reac/reac_master.h>
 
