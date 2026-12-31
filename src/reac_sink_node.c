@@ -56,7 +56,7 @@
 #include "reac_lat.h"        /* ProcessLatency smoothing */
 #include "reac_qdisc.h"      /* the daemon owns the etf qdisc on the device it binds */
 #include "reac_launch_report.h"
-#include <reac/transport/reac_etf_qdisc.h> /* REAC_ETF_QDISC_DELTA_NS — the lead's other term */
+#include <reac/transport/reac_etf_qdisc.h> /* the etf qdisc counters the health line reads */
 #include <reac/reac_ctrl.h>       /* struct reac_box_model (recognized-box props) */
 #include <reac/transport/reac_mac.h>
 #include <reac/transport/reac_rx.h>      /* the BOX clock reference measurement source (#75) */
@@ -2155,7 +2155,8 @@ static void sink_publish_health(struct reac_sink_node *n)
 	 *
 	 *   etf      the thread wakes a LEAD (2500 us) before the launch time it stamps,
 	 *            and the kernel releases the frame at that instant. A wake up to
-	 *            lead-minus-delta late changes nothing on the wire. Measured in the
+	 *            lead-minus-delta late changes nothing on the wire; a later one, up to
+	 *            the lead, sends its frames late but loses none. Measured in the
 	 *            namespace, same load, same 25 s: the thread arm's wire carried
 	 *            sd 12.1 us and the etf arm's 3.2 us while BOTH reported 10-20
 	 *            late/s. So under ETF this line reports the thing that did move —
@@ -2738,7 +2739,7 @@ struct reac_sink_node *reac_sink_node_new(struct pw_loop *loop,
 	pcfg.headamps = cfg->headamps;        /* master head-amp values (may be NULL) */
 	pcfg.clock_follow = cfg->clock_follow;   /* #75; 0 = free-run exactly as before */
 	pcfg.rate_asserted = cfg->rate_asserted; /* the source label starts truthful */
-	pcfg.catchup_max_slots = cfg->catchup_max_slots;  /* 0 = the measured default */
+	pcfg.catchup_max_slots = cfg->catchup_max_slots;  /* 0 = the default of the backend */
 	n->rate_match_off = cfg->rate_match_off != 0;
 	n->pace_trim_off = cfg->pace_trim_off != 0;
 	if (cfg->clock_ref) {                    /* #77; "" = designate nothing */
@@ -2783,34 +2784,14 @@ struct reac_sink_node *reac_sink_node_new(struct pw_loop *loop,
 		 * n->qdisc.installed, which only a confirmed install sets (reac_qdisc.h). */
 		(void)reac_qdisc_arm(&n->qdisc, cfg->ifname, want_etf);
 
-		/* THE CATCH-UP BUDGET IS MEASURED AGAINST A REFERENCE THE BACKEND MOVED.
-		 * libreac's default is 1000 us of measured worst wake tail, which is the
-		 * right budget for the thread backend, where an overslept slot is an
-		 * egress instant already gone. Under ETF the thread sleeps to
-		 * `launch - lead` and every microsecond of lateness up to lead-minus-delta
-		 * still hands the qdisc a launch time in the future — nothing is lost, and
-		 * the debt is repayable BY CONSTRUCTION. Running the thread's budget there
-		 * re-bases the launch grid for hiccups the lead was bought to absorb: in
-		 * the namespace run a worst debt of 10 slots (1250 us) against a 2500 us
-		 * lead booked a grid re-base and counted the slots as abandoned.
-		 *
-		 * So the ETF budget is the LEAD, less the qdisc's delta, in slots. An
-		 * operator who set REACPW_CATCHUP_MAX_SLOTS keeps what they set — this
-		 * resolves only the 0 that means "the default". */
+		/* The lead the health line measures the wake lateness against. The catch-up
+		 * budget is the pacer's: catchup_max_slots 0 lets it take the default of the
+		 * backend it really opened, which on ETF comes from this same lead. */
 		if (want == REAC_PACER_BACKEND_ETF) {
 			enum reac_conf_layer llay = REAC_CONF_NONE;
 			int lunderstood = 1;
 			n->etf_lead_us = reac_pacer_lead_us_resolve(cfg->ifname, NULL,
 			                                            &llay, &lunderstood);
-			if (pcfg.catchup_max_slots == 0) {
-				pcfg.catchup_max_slots =
-					reac_qdisc_etf_catchup_slots(n->etf_lead_us, pcfg.fps);
-				fprintf(stderr, "reac-qdisc: ETF catch-up budget is the LEAD, "
-				        "not the thread's wake tail — %d slots from a %u us "
-				        "lead less the %u us qdisc delta at %d fps\n",
-				        pcfg.catchup_max_slots, n->etf_lead_us,
-				        REAC_ETF_QDISC_DELTA_NS / 1000u, pcfg.fps);
-			}
 		}
 	}
 

@@ -81,7 +81,7 @@ const char *reac_qdisc_launch(int ifindex);
 
 /* Make `ifname`'s qdisc match `want_etf`, and say what happened on stderr.
  *
- *   want_etf != 0  — install `etf clockid CLOCK_TAI delta 300000 skip_sock_check` as
+ *   want_etf != 0  — install `etf clockid CLOCK_TAI delta REAC_ETF_QDISC_DELTA_NS skip_sock_check` as
  *                    the root qdisc (del-then-add; etf has no change operation).
  *   want_etf == 0  — remove an etf root if one is there, and say so. A device that
  *                    carries no etf is left exactly as it is.
@@ -159,28 +159,5 @@ void reac_qdisc_release(struct reac_qdisc *q);
  * counters untouched, and the health line then says "n/a"). The daemon used to keep
  * a copy of that walker here, on the argument that the counters are the daemon's
  * question; ONE HOME retired it in 1.0.42, and libreac 1.10.0 fuzzes the one reader. */
-
-/* ---- the catch-up budget under ETF ---------------------------------------- *
- *
- * The pacer repays overslept slots by staying on its grid, up to a budget, and
- * re-bases past it. libreac's default budget is 1000 us of MEASURED WAKE TAIL —
- * the right number for the thread backend, where an overslept slot is an egress
- * instant already lost.
- *
- * ETF MOVED THE REFERENCE THAT BUDGET IS MEASURED AGAINST. The thread now sleeps to
- * `launch - lead` and everything up to `lead - delta` of lateness still hands the
- * qdisc a launch time in the future: nothing is lost, and the debt is repayable by
- * definition. With the shipped defaults that is 2500 - 300 = 2200 us, more than
- * twice the budget in force — so a wake 1250 us late (worst debt 10 slots at 8000
- * fps, seen in the namespace run) re-based a launch grid that had 20 slots of lead
- * still in hand, and booked every one of those slots as abandoned. The budget was
- * right and its yardstick was stale.
- *
- * So under ETF the budget IS the lead the operator is running, minus the qdisc's
- * own delta, in slots. 2500 us at 8000 fps -> 17 slots; at 4000 fps -> 8. Rounds
- * down, and never below 1. An operator who SET REACPW_CATCHUP_MAX_SLOTS keeps
- * exactly what they set (and -1 still means "never repay"); this resolves only the
- * 0 that means "the default". */
-int reac_qdisc_etf_catchup_slots(unsigned lead_us, int fps);
 
 #endif /* REAC_QDISC_H */

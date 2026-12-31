@@ -36,7 +36,6 @@ headamp) srcs="src/reac_headamp_prop.c" ;;
 saved) srcs="src/reac_headamp_saved.c src/reac_headamp_state.c" ;;
 rate) srcs="src/reac_rate_cfg.c" ;;
 role) srcs="src/reac_role_cfg.c" ;;
-qdisc) srcs="src/reac_qdisc.c" ;;
 link) srcs="src/reac_link_alias.c src/reac_nl.c src/reac_served_mark.c" ;;
 ear) srcs="src/reac_own_macs.c" ;; # fuzz_ear.c includes src/reac_port_ear.c itself
 knock) srcs="src/reac_knock_wire.c src/reac_wake.c" ;;

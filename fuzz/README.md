@@ -15,7 +15,6 @@ harnesses do: no harness here is for them.
 | `fuzz_saved` | `src/reac_headamp_saved.c` | the file a segment's preamp values are kept in, and the configured table beside them |
 | `fuzz_rate` | `src/reac_rate_cfg.c` | the `reac.cfg.rate` Props write and the decision on it |
 | `fuzz_role` | `src/reac_role_cfg.c` | the `reac.cfg.role` Props write and its answer |
-| `fuzz_qdisc` | `src/reac_qdisc.c` (`reac_qdisc_etf_catchup_slots`) | leads and frame rates for the catch-up budget |
 | `fuzz_link` | `src/reac_link_alias.c`, `src/reac_nl.c`, `src/reac_served_mark.c` | the RTM_GETLINK reply of an alias and link kind, the RTM_NEWLINK that writes one, and the marking policy over them |
 | `fuzz_ear` | `src/reac_port_ear.c`, `src/reac_own_macs.c` (`reac_own_echo_screen`) | the frames of a guarded port: the VLAN tags taken out of each, and the table of VLANs and their hunts |
 | `fuzz_knock` | `src/reac_knock_wire.c` | the frames heard on a wire nobody has claimed, and what the knock sends there |
@@ -74,10 +73,9 @@ which properties it checks.
   input a harness may read, the file grammar is libreac-transport's, and what reac-pw adds
   is a table lookup with no parse of its own.
 - **The qdisc policy (`reac_qdisc_arm`, `_disarm`, `_release`, `_follow_clock`)**: it acts
-  on the answers of libreac-transport's etf and pacer calls, not on bytes. `fuzz_qdisc`
-  links stand-ins for those calls only so the file links; it never calls the policy. The
-  etf counter read the file used to carry is libreac's `reac_etf_qdisc_stats_read` since 1.0.42 (ONE HOME), fuzzed
-  there over a fake rtnetlink kernel; `fuzz_qdisc` keeps the catch-up budget.
+  on the answers of libreac-transport's etf and pacer calls, not on bytes. The
+  etf counters are read by libreac's `reac_etf_qdisc_stats_read`, fuzzed there over a fake
+  rtnetlink kernel.
 - **The socket of the port ear** (`reac_port_ear_open`, `reac_port_ear_drain`): it opens
   and reads a packet socket. `fuzz_ear` starts one step behind it, with the frame and the
   VLAN tag the socket's auxiliary data gives.

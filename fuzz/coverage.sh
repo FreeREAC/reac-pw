@@ -5,8 +5,8 @@
 # THE COVERAGE WITNESS (make fuzz-coverage). Each harness, built for llvm-cov without
 # sanitizers, has run once over its seed corpus (-runs=0 runs the corpus and nothing else);
 # this prints the line coverage of the reader functions the harness exists to drive, and
-# every line of them no seed reached. A file's other functions (segconf's directory walk,
-# the qdisc policy) are not the harness's and are not counted.
+# every line of them no seed reached. A file's other functions (segconf's directory
+# walk) are not the harness's and are not counted.
 #
 # THE FLOOR. fuzz/coverage-floor.txt holds, for each harness, the number of reader lines
 # its committed corpus covers. A harness below its floor turns this red: a seed lost, a
@@ -53,7 +53,6 @@ funcs() {
 		reac_rate_prop_parse ;;
 	role) echo src/reac_role_cfg.c :: reac_role_refuse_code reac_role_cfg_changes \
 		reac_role_cfg_apply_state value_pod_to_role_flag reac_role_prop_parse ;;
-	qdisc) echo src/reac_qdisc.c :: reac_qdisc_etf_catchup_slots ;;
 	link) echo src/reac_link_alias.c src/reac_nl.c src/reac_served_mark.c :: copy_attr copy_link reac_nl_talk \
 		reac_link_alias_read reac_link_alias_write reac_served_decide remember \
 		reac_served_mark reac_served_unmark_all ;;

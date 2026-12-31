@@ -32,12 +32,6 @@ were weak before this review and are now fixed. None takes its expected value fr
 | `fuzz_pin.c:52` | An accepted pin names the row of its own token. | The harness's own lookup in the same table. | reac_box_pin.c:35 on s0808 | OK |
 | `fuzz_pin.c:68` | The label is the text after the first `:` (pointer into the spec), else the display name. | The grammar; the harness points at `spec + tok + 1` itself. | reac_box_pin.c:42 on s1608-left; reac_box_pin.c:44 on s1608-empty-label; reac_box_pin.c:45 on s0808; patch pin-label.patch | OK |
 
-## fuzz_qdisc: the ETF catch-up budget
-
-| Check | Property | Expected value from | Killed by | Verdict |
-|---|---|---|---|---|
-| `fuzz_qdisc.c:89` | The ETF catch-up budget is (lead - 300 us) x fps / 1e6, rounded down, clamped to 1..1000000, and 1 for a rate <= 0. | src/reac_qdisc.h:108-129, with the qdisc delta of 300000 ns written in the harness from libreac's reac_etf_qdisc.h. | reac_qdisc.c:178 on lead-2500-at-8000; reac_qdisc.c:183 on lead-inside-delta; reac_qdisc.c:175 on negative-rate; reac_qdisc.c:185 on lead-max-at-max-rate; reac_qdisc.c:178 on lead-past-16-bits; patch qdisc-slots.patch | OK (was WEAK: lead read as 16 bits only; see Findings) |
-
 ## fuzz_rate: the `reac.cfg.rate` write
 
 | Check | Property | Expected value from | Killed by | Verdict |
@@ -103,24 +97,19 @@ were weak before this review and are now fixed. None takes its expected value fr
 
 ## Findings
 
-Five checks were weak. Each was fixed in the harness, and each fix carries a mutant record that
+Three checks were weak. Each was fixed in the harness, and each fix carries a mutant record that
 the old check let through and the new one catches.
 
-1. `fuzz_qdisc.c:89` read the lead as 16 bits, while `reac_qdisc_etf_catchup_slots` takes any
-   `unsigned`. A change such as `unsigned usable` -> `unsigned short usable`
-   (src/reac_qdisc.c:178) broke every lead above 65535 us and no check could see it. The lead is
-   now 32 bits; seed `lead-past-16-bits` catches that mutant, and `lead-max-at-max-rate` now
-   uses the largest lead.
-2. `fuzz_headamp.c:299` compared `reac_headamp_prop_parse` with
+1. `fuzz_headamp.c:299` compared `reac_headamp_prop_parse` with
    `reac_headamp_prop_parse_result`. The first calls the second, so a bug in the shared code
    broke both sides alike. The plain parse is now compared with the harness's own expectation,
    and its cells are checked for range and overrun like the other parse's.
-4. `fuzz_segconf.c:561` probed only names one byte longer than a segment and one unknown name.
+2. `fuzz_segconf.c:561` probed only names one byte longer than a segment and one unknown name.
    `strcmp` -> `strncmp(..., strlen(name))` or `strcasecmp` in `reac_segconf_find`
    (src/reac_segconf.c:522) answered for a prefix or another case and stayed unseen. The probes
    now add each name cut by one byte, each name with its case turned, and the empty name; both
    mutants are caught on `absent-probes`.
-5. `fuzz_link.c:519` compared the requests sent with those owed, but the fake kernel and the
+3. `fuzz_link.c:519` compared the requests sent with those owed, but the fake kernel and the
    model both stopped recording at 16, so an unmark of the 32 kept marks could drop every
    request past the 16th. Both now keep 80 and count past that; the mutant `i < m->n;` ->
    `i < m->n && i < 16;` (src/reac_served_mark.c:98) is caught on the new seed `unmark-forty`.

@@ -552,67 +552,6 @@ static void gen_role(void)
 	}
 }
 
-/* ---- fuzz_qdisc: [reads] then per read [ifindex][flags][errno][end errno][chunks] -------- */
-
-/* ---- qdisc: the catch-up budget, [u8 budgets][u32 lead][u8 fps selector]... ---- */
-static void qbudget(struct g *g, unsigned lead_us, unsigned fps_sel)
-{
-	put32(g, lead_us);
-	put8(g, fps_sel);
-}
-static void gen_qdisc(void)
-{
-	struct g g;
-
-	/* the shipped lead at the two rig rates */
-	g.n = 0;
-	put8(&g, 2);
-	qbudget(&g, 2500, 0);
-	qbudget(&g, 2500, 1);
-	emit("qdisc", "lead-2500-at-8000", &g);
-
-	/* a lead at and inside the qdisc's delta: no repayable debt, the floor of 1 */
-	g.n = 0;
-	put8(&g, 3);
-	qbudget(&g, 300, 0);
-	qbudget(&g, 50, 0);
-	qbudget(&g, 400, 1);
-	emit("qdisc", "lead-inside-delta", &g);
-
-	g.n = 0;
-	put8(&g, 1);
-	qbudget(&g, 2500, 2);
-	emit("qdisc", "no-rate", &g);
-
-	g.n = 0;
-	put8(&g, 1);
-	qbudget(&g, 2500, 3);
-	emit("qdisc", "negative-rate", &g);
-
-	/* the ceiling: the largest lead at the largest rate */
-	g.n = 0;
-	put8(&g, 2);
-	qbudget(&g, 0xffffffffu, 5);
-	qbudget(&g, 0xffffffffu, 4);
-	emit("qdisc", "lead-max-at-max-rate", &g);
-
-	/* a lead past what 16 bits hold, below the ceiling */
-	g.n = 0;
-	put8(&g, 1);
-	qbudget(&g, 100000, 0);
-	emit("qdisc", "lead-past-16-bits", &g);
-
-	/* a 96 kHz segment at the shipped lead, and no budget at all */
-	g.n = 0;
-	put8(&g, 1);
-	qbudget(&g, 2500, 4);
-	emit("qdisc", "lead-2500-at-96k", &g);
-
-	g.n = 0;
-	put8(&g, 0);
-	emit("qdisc", "no-budget", &g);
-}
-
 /* ---- fuzz_link: operations, each [op] then its fields and the kernel ------------------- */
 
 /* The texts of fuzz_link.c's `texts`, by index. */
@@ -1459,7 +1398,6 @@ int main(int argc, char **argv)
 	gen_saved();
 	gen_rate();
 	gen_role();
-	gen_qdisc();
 	gen_link();
 	gen_segconf();
 	gen_ear();
