@@ -115,7 +115,9 @@ m_dep        = cc.find_library('m', required : false)
 # reac_headamp_pack take the MAC) and the pacer starts from a bank, one table for each box.
 # >=1.14.0 SINCE 1.0.47: reac_downstream_build and reac_decode take the size of the caller's buffer, and struct
 # reac_ring grew, so an older header does not compile and a program built with one must not run with this one.
-libreac_dep = dependency('libreac', version : '>=1.14.0', required : true)
+# >=1.14.1 SINCE 1.0.48: the etf qdisc's delta (REAC_ETF_QDISC_DELTA_NS, compiled in here) is 1250 us,
+# and a catch-up budget of 0 on etf is the lead less one slot. Values, not symbols: a 1.14.0 builds.
+libreac_dep = dependency('libreac', version : '>=1.14.1', required : true)
 
 # libreac-transport (2026-09-11-reac-transport-library): the sockets,
 # SCHED_FIFO pacer, RT threads, VLAN/topology scan, ring and segment lock that used to be
@@ -139,7 +141,7 @@ libreac_dep = dependency('libreac', version : '>=1.14.0', required : true)
 # this build allocates one.
 # >=1.10.0 SINCE 1.0.42: reac_etf_qdisc_stats_read's dump walker stops at the bytes recv() returned
 # (an unpadded last message no longer walks the stale buffer); the health line reads through it.
-libreac_transport_dep = dependency('libreac-transport', version : '>=1.14.0', required : true)
+libreac_transport_dep = dependency('libreac-transport', version : '>=1.14.1', required : true)
 
 # A sibling libreac checkout's transport/src — dev-only, for the one spot that needs the
 # door's actual SOURCE rather than its installed header (bench_hotpath's #include trick).
@@ -153,7 +155,7 @@ libreac_transport_srcdir = get_option('libreac_transport_srcdir')
 #     old checkout reports its own old version. `meson subprojects update`, or
 #     just remove subprojects/libreac and reconfigure.
 # The RPM (--wrap-mode=nofallback) has no fallback to take, so its floor is the
-# spec's BuildRequires: pkgconfig(libreac) >= 1.14.0 — keep the two in step.
+# spec's BuildRequires: pkgconfig(libreac) >= 1.14.1 — keep the two in step.
 # (That line said 0.5.0 while the spec said 0.6.0: the reminder to keep them in
 # step was itself out of step, which is why the number now appears in a comment
 # that is checked against the spec whenever either moves.)
@@ -373,7 +375,7 @@ import('pkgconfig').generate(
   description : 'reac-pw facts headers (head-amp property prefix and the protocol numbers)',
   version : meson.project_version(),
   subdirs : 'reac-pw',
-  requires : 'libreac >= 1.14.0',
+  requires : 'libreac >= 1.14.1',
   install_dir : get_option('datadir') / 'pkgconfig')
 
 # --- the devel package ships the headers a consumer pins (reac-pw#108) ------
@@ -568,8 +570,8 @@ test('reac_declared_vlan_waits_for_its_tag',
   args : [reac_pw_exe, fake_box_master],
   timeout : 300)
 
-# --- unit test: the ETF catch-up budget, "unreadable is not zero", and the qdisc record --
-# Pure arithmetic plus one rtnetlink dump of the host's own qdisc table (a read). The
+# --- unit test: "unreadable is not zero", and the qdisc record --
+# One rtnetlink dump of the host's own qdisc table (a read). The
 # record cases (#109: a refused install is never "just installed"; our own qdisc whose
 # removal failed stays on record for the exit) run the real reac_qdisc.c policy over a
 # SCRIPTED kernel: the three libreac-transport doors it calls are wrapped at link time,

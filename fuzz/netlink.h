@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
 
-/* THE KERNEL ON THE OTHER END OF AN rtnetlink SOCKET, AS THE INPUT SPELLS IT (fuzz_qdisc,
- * fuzz_link). The two readers of rtnetlink replies are compiled with socket(), send(),
+/* THE KERNEL ON THE OTHER END OF AN rtnetlink SOCKET, AS THE INPUT SPELLS IT (fuzz_link).
+ * The reader of rtnetlink replies is compiled with socket(), send(),
  * recv(), close() and if_nametoindex() renamed to the functions below (fuzz/build.sh), so
  * the reply bytes a reader walks are bytes of the input, and every request it sends is
  * kept for the harness to read.

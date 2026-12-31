@@ -1,24 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
 
-/* The two pieces of reac_qdisc that can be pinned without a wire.
+/* What reac_qdisc and the counters it reads answer, pinned without a wire.
  *
- * 1. THE ETF CATCH-UP BUDGET IS A DURATION, and the bug it replaces was a units
- *    bug of exactly the shape reac_pacer.h already warned about: a budget written
- *    for one reference (the thread's wake = the egress instant) left in force under
- *    a backend that moved the reference (the kernel's launch time, a lead ahead).
- *    These cases pin the arithmetic AND the two edges — a lead inside the qdisc's
- *    own delta cannot absorb anything, and 0 is not an answer this may return,
- *    because 0 means "the library default" to the pacer's cfg.
- *
- * 2. THE STATS READ SAYS UNREADABLE WHEN IT IS. A dump that completed and found no
+ * 1. THE STATS READ SAYS UNREADABLE WHEN IT IS. A dump that completed and found no
  *    etf qdisc on the device answers 0 with qdiscs == 0; a call that could not ask
  *    answers -errno. Reporting 0 drops from a read that never happened is the
  *    absence-looks-like-silence failure this whole lane is about. The read is
  *    libreac's reac_etf_qdisc_stats_read since 1.0.42 (ONE HOME); this pins that the
  *    health line's door still answers so, on this host.
  *
- * 3. THE RECORD OF WHAT THIS DAEMON INSTALLED IS THE VERDICT, AND IT SURVIVES A
+ * 2. THE RECORD OF WHAT THIS DAEMON INSTALLED IS THE VERDICT, AND IT SURVIVES A
  *    REMOVAL THAT FAILED (#109). Two defects of one shape: the sink node discarded
  *    reac_qdisc_arm's answer and later announced "the etf qdisc this daemon just
  *    installed is REMOVED again" after an install that had been refused (no
@@ -30,7 +22,7 @@
  *    (-Wl,--wrap in meson.build): the policy under test is the real reac_qdisc.c,
  *    the kernel is a script. The wrap changes nothing about what the daemon links.
  *
- * 5. THE SYSTEM CLOCK WAS SET BACK: the queue this daemon installed is replaced, once for
+ * 4. THE SYSTEM CLOCK WAS SET BACK: the queue this daemon installed is replaced, once for
  *    each hold the pacer reports, and the pacer is told only after the kernel took it. A
  *    queue this daemon did not install, and the hardware form, are left alone.
  *
@@ -53,7 +45,7 @@
 static enum reac_etf_qdisc_state fake_state = REAC_ETF_QDISC_NONE;
 static int fake_install_rc, fake_remove_rc;
 static int installs, removes;
-static int fake_offloaded;   /* the offload flag the kernel reports now (section 4) */
+static int fake_offloaded;   /* the offload flag the kernel reports now (section 3) */
 
 enum reac_etf_qdisc_state __wrap_reac_etf_qdisc_state(int ifindex, char *kind, size_t cap)
 {
@@ -117,7 +109,7 @@ int __wrap_reac_etf_qdisc_offloaded(int ifindex)
 	return fake_offloaded;
 }
 
-/* The pacer's two calls about a stale launch queue (section 5): the hold it reports, and
+/* The pacer's two calls about a stale launch queue (section 4): the hold it reports, and
  * the renewals it was told of. */
 static uint32_t fake_hold, told_hold;
 static int tellings;
@@ -178,38 +170,6 @@ static int fails;
 
 int main(void)
 {
-	/* The shipped default: 2500 us lead, 300 us qdisc delta -> 2200 us repayable. */
-#define LEAD_SLOTS(fps) ((int)((2500u - REAC_ETF_QDISC_DELTA_NS / 1000u) * (unsigned long long)(fps) / 1000000u))
-	CHECK(reac_qdisc_etf_catchup_slots(2500, REAC_PKT_RATE_96K) == LEAD_SLOTS(REAC_PKT_RATE_96K),
-	      "2500 us lead at %d fps is %d slots, got %d", REAC_PKT_RATE_96K, LEAD_SLOTS(REAC_PKT_RATE_96K),
-	      reac_qdisc_etf_catchup_slots(2500, REAC_PKT_RATE_96K));
-	CHECK(reac_qdisc_etf_catchup_slots(2500, REAC_PKT_RATE_48K) == LEAD_SLOTS(REAC_PKT_RATE_48K),
-	      "2500 us lead at %d fps is %d slots, got %d", REAC_PKT_RATE_48K, LEAD_SLOTS(REAC_PKT_RATE_48K),
-	      reac_qdisc_etf_catchup_slots(2500, REAC_PKT_RATE_48K));
-	CHECK(reac_qdisc_etf_catchup_slots(2500, REAC_PKT_RATE_44K1) == LEAD_SLOTS(REAC_PKT_RATE_44K1),
-	      "2500 us lead at %d fps is %d slots, got %d", REAC_PKT_RATE_44K1, LEAD_SLOTS(REAC_PKT_RATE_44K1),
-	      reac_qdisc_etf_catchup_slots(2500, REAC_PKT_RATE_44K1));
-
-	/* THE BUDGET IT REPLACES. libreac's rate-derived default is 1000 us — 8 slots at
-	 * 8000 fps — and the whole finding is that it is SMALLER than what the lead can
-	 * absorb, so a wake the lead covers still re-based the launch grid. If this ever
-	 * stops being true the fix has stopped being a fix. */
-	CHECK(reac_qdisc_etf_catchup_slots(2500, REAC_PKT_RATE_96K) > 1000 * REAC_PKT_RATE_96K / 1000000,
-	      "the ETF budget must exceed the thread backend's 1000 us default, "
-	      "or nothing changed");
-
-	/* A lead at or inside the qdisc's delta absorbs nothing — but 0 means "use the
-	 * library default" to the cfg field this feeds, so the floor is one slot. */
-	CHECK(reac_qdisc_etf_catchup_slots(300, REAC_PKT_RATE_96K) == 1,
-	      "a lead equal to the qdisc delta floors at 1 slot, got %d",
-	      reac_qdisc_etf_catchup_slots(300, REAC_PKT_RATE_96K));
-	CHECK(reac_qdisc_etf_catchup_slots(50, REAC_PKT_RATE_96K) == 1,
-	      "a lead inside the qdisc delta floors at 1 slot, got %d",
-	      reac_qdisc_etf_catchup_slots(50, REAC_PKT_RATE_96K));
-	CHECK(reac_qdisc_etf_catchup_slots(2500, 0) == 1,
-	      "a zero rate cannot divide: floor at 1 slot, got %d",
-	      reac_qdisc_etf_catchup_slots(2500, 0));
-
 	/* Refusals by argument, not by guess — libreac's door, the one the health line
 	 * reads through (ONE HOME, 1.0.42). */
 	struct reac_etf_qdisc_stats st;
@@ -232,7 +192,7 @@ int main(void)
 		       "did not run\n", -rc);
 	}
 
-	/* ---- 3. the record, under a scripted kernel. "lo" exists in every namespace. */
+	/* ---- 2. the record, under a scripted kernel. "lo" exists in every namespace. */
 	struct reac_qdisc q;
 	char *said;
 
@@ -348,7 +308,7 @@ int main(void)
 	CHECK(removes == 2 && q.installed == 0, "and the exit takes it back");
 	free(said);
 
-	/* ---- 4. the hardware launch (reac-pw#98) ------------------------------------
+	/* ---- 3. the hardware launch (reac-pw#98) ------------------------------------
 	 * A capable device takes the hardware form and NOT the software one; the form is
 	 * held across a segment drop and adopted by the next serve without a reinstall,
 	 * because on igc every add or remove resets the adapter and bounces the link
@@ -481,7 +441,7 @@ int main(void)
 	free(said);
 	reac_qdisc_release(&q);
 
-	/* ---- 5. the launch queue is renewed after the system clock was set back */
+	/* ---- 4. the launch queue is renewed after the system clock was set back */
 	static struct reac_pacer pacer;
 	memset(&q, 0, sizeof q);
 	fake_state = REAC_ETF_QDISC_NONE; fake_install_rc = 0; fake_capable = 0;

@@ -111,7 +111,6 @@ Harnesses are in `fuzz/` (libFuzzer, ASan and UBSan; `fuzz/README.md`), run in C
 | `reac-pw.conf` and drop-ins, declared VLANs (text parser) | `fuzz_segconf` |
 | `--box MODEL[:LABEL]` | `fuzz_pin` |
 | RTM_GETLINK / RTM_NEWLINK alias and kind, served-mark policy | `fuzz_link` |
-| etf catch-up arithmetic (lead and frame rate) | `fuzz_qdisc` |
 
 ### Gaps
 

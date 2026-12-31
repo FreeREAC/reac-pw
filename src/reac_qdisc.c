@@ -337,20 +337,3 @@ void reac_qdisc_release(struct reac_qdisc *q)
  * walker, which ONE HOME (libreac's 2026-09-29-shared-code-has-one-home) retired in
  * 1.0.42: libreac 1.10.0 fuzzes the one reader, and tests/reac-code-conformance.py
  * refuses an RTM_GETQDISC request built here. */
-
-int reac_qdisc_etf_catchup_slots(unsigned lead_us, int fps)
-{
-	if (fps <= 0)
-		return 1;
-	unsigned delta_us = REAC_ETF_QDISC_DELTA_NS / 1000u;
-	unsigned usable = lead_us > delta_us ? lead_us - delta_us : 0u;
-	/* A lead at or inside the qdisc's delta cannot absorb ANY lateness, so there is
-	 * no repayable debt — but 0 means "the library's default" to the pacer's cfg,
-	 * which is the opposite of what this says, so the floor is 1 slot. */
-	unsigned long long n = ((unsigned long long)usable * (unsigned long long)fps) / 1000000ull;
-	if (n < 1)
-		return 1;
-	if (n > 1000000ull)
-		return 1000000;   /* a cfg field is an int; nothing sane reaches this */
-	return (int)n;
-}

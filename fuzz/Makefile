@@ -26,7 +26,7 @@ ROOT          := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))..)
 FUZZ_CC       ?= clang
 FUZZ_TIME     ?= 60
 FUZZ_BUILD    := build/fuzz
-HARNESSES     := segconf pin headamp saved rate role qdisc link ear knock
+HARNESSES     := segconf pin headamp saved rate role link ear knock
 FUZZ_LIBREAC  ?=
 # libreac's package has no static library: without its source, three have no static build
 STATIC        := $(if $(FUZZ_LIBREAC),$(HARNESSES),$(filter-out saved ear knock,$(HARNESSES)))

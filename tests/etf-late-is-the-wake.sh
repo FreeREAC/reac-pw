@@ -201,8 +201,8 @@ echo "$OUT" | grep -a '^thread-health' | grep -q 'launch-miss' \
 	&& fail "the thread backend has no qdisc and no lead; it must not report launch misses"
 
 # 2. THE ETF CATCH-UP BUDGET IS THE LEAD, not the thread backend's wake tail.
-echo "$OUT" | grep -a '^etfdefault-budget' | grep -q "17 slots = 2125 us at $FACT_PKT_RATE_96K fps" \
-	|| fail "the ETF arm's catch-up budget is not the lead-derived 17 slots: $(line etfdefault-budget)"
+echo "$OUT" | grep -a '^etfdefault-budget' | grep -q "19 slots = 2375 us at $FACT_PKT_RATE_96K fps" \
+	|| fail "the ETF arm's catch-up budget is not the lead-derived 19 slots: $(line etfdefault-budget)"
 echo "$OUT" | grep -a '^thread-budget' | grep -q "8 slots = 1000 us at $FACT_PKT_RATE_96K fps" \
 	|| fail "the thread arm's budget must stay libreac's measured 1000 us: $(line thread-budget)"
 

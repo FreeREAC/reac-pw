@@ -69,7 +69,7 @@ the budget it is spent against:
   as it approaches the lead — raise `REACPW_PACER_LEAD_US`, or find what is preempting the
   pacer, if `worst … us` gets close to it.
 * **`re-base`** is how often the debt exceeded the catch-up budget and the launch grid was
-  re-based. Under ETF that budget is the lead less the qdisc `delta`, so a non-zero figure
+  re-based. Under ETF that budget is the lead less one slot, so a non-zero figure
   here means a stall the lead could not absorb.
 
 `reac.health.late-wakes-per-s` still carries the wake figure on both backends; the ETF

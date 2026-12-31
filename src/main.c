@@ -686,10 +686,10 @@ static void usage(const char *p)
 	  "                two backends measure lateness against different references:\n"
 	  "                thread = 1000 us of measured wake tail (4 slots at "
 	  REACPW_STR(REAC_PKT_RATE_48K) " fps),\n"
-	  "                etf = the LEAD less the qdisc delta (17 slots at "
+	  "                etf = the LEAD in slots, less one (19 slots at "
 	  REACPW_STR(REAC_PKT_RATE_96K) " fps on\n"
-	  "                the default 2500 us lead), because everything inside the lead\n"
-	  "                is repayable by construction. -1 = never repay.\n"
+	  "                the default 2500 us lead), because a frame handed down inside\n"
+	  "                the lead is still sent. -1 = never repay.\n"
 	  "  REACPW_RATE_MATCH=0  opt OUT of holding the rings at the clock boundary.\n"
 	  "                Default ON: the sink's TX ring and the capture node's RX ring\n"
 	  "                each steer their own PipeWire resampler from their fill, so\n"
@@ -2195,8 +2195,8 @@ static int listener_open(struct listener *L, struct pw_loop *loop)
 		                              /* #77: unset -> nothing is designated and the
 		                               * name heuristic alone grades the reference. */
 		                              .clock_ref = clock_ref,
-		                              /* Slot-debt budget. Unset -> the measured
-		                               * default; see reac_pacer.h. */
+		                              /* Slot-debt budget. Unset -> the default
+		                               * of the backend; see reac_pacer.h. */
 		                              .catchup_max_slots = catchup_max_slots,
 		                              /* RATE MATCHING SHIPS ON (reac-pw#157): both
 		                               * rings are held at the clock boundary by
