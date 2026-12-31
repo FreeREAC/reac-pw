@@ -2,7 +2,7 @@
 # reac-pw — PipeWire-native REAC endpoint, for the Fedora MiniPC target.
 Name:           reac-pw
 # meson.build's project version is the same number; a release tag is v<Version>.
-Version:        1.0.47
+Version:        1.0.48
 Release:        %{?omx_build}%{!?omx_build:1}%{?dist}
 Summary:        PipeWire-native Roland REAC endpoint (RX source + TX sink + stagebox FSM)
 
@@ -306,6 +306,11 @@ fi
 %systemd_postun_with_restart reac-pw-nm-unmanaged.service reac-pw-listener.service
 
 %changelog
+* Thu Dec 31 2026 Pau Aliagas <linuxnow@gmail.com> - 1.0.48-1
+- With the card's launch-time queue, a stall of the machine of up to 1250 us sends the queued
+  frames late instead of losing them; before, one over 300 us lost them. No latency is added
+- Packaging: needs libreac 1.14.1 or later, to build and to run
+
 * Mon Dec 28 2026 Pau Aliagas <linuxnow@gmail.com> - 1.0.47-1
 - A network card that got its real name after reac-pw had begun to listen to it, and that the
   conf ignores, could send nothing any more, not even after reac-pw was stopped. The card is

@@ -1,3 +1,12 @@
+reac-pw (1.0.48) unstable; urgency=medium
+
+  * With the card's launch-time queue, a stall of the machine of up to
+    1250 us sends the queued frames late instead of losing them; before, one
+    over 300 us lost them. No latency is added.
+  * Packaging: needs libreac 1.14.1 or later, to build and to run.
+
+ -- Pau Aliagas <linuxnow@gmail.com>  Thu, 31 Dec 2026 15:45:00 +0100
+
 reac-pw (1.0.47) unstable; urgency=medium
 
   * A network card that got its real name after reac-pw had begun to listen
