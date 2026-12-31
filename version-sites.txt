@@ -1,0 +1,5 @@
+# Every site that writes this repository's version, one per line; the shared version-sites check of Open-Mixer/.github
+# says the format, and CI runs it. meson.build is the definition the program and its --version read.
+packaging/reac-pw.spec	^Version:[ \t]*([0-9]+\.[0-9]+\.[0-9]+)[ \t]*$
+debian/changelog	^reac-pw \(([0-9]+\.[0-9]+\.[0-9]+)([~+]git[^)]*)?\) .*$
+meson.build	^  version: '([0-9]+\.[0-9]+\.[0-9]+)',$

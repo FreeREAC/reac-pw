@@ -22,3 +22,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: Open-Mixer/.github/.github/actions/fedora-workflow-check@openmixer-v1
       - uses: Open-Mixer/.github/.github/actions/no-local-copies@openmixer-v1
+
+  version-sites:
+    name: every site that writes the version names the same one
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Open-Mixer/.github/.github/actions/version-sites@openmixer-v1
